@@ -7,5 +7,6 @@ const io: Io = {
   stderr: process.stderr.isTTY === true,
   env: environment(),
   writeError: (text) => process.stderr.write(text),
+  signals: process,
 };
 process.exitCode = await main(process.argv.slice(2), io);

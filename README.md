@@ -15,8 +15,14 @@ and says why.
 
 That's [Hono](https://github.com/honojs/hono),
 a branch that edits its cookie helper.
-
 Piped, or with `--list`, it prints the files, one per line.
+
+**It runs them in your runner**, and says how the run ended:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/metonym/bivium/master/.github/assets/run-dark.svg">
+  <img alt="bivium run main on Hono, a branch that documents its CORS middleware: 7 of 103 tests run for 1 changed file; Vitest queues the 7 files, passes them one by one, 280 tests in all, and bivium closes with unit passed in 3.06 s" src="https://raw.githubusercontent.com/metonym/bivium/master/.github/assets/run-light.svg">
+</picture>
 
 **Every selection has a reason.**
 `why` shows how a change reaches a test, file by file,
@@ -65,7 +71,7 @@ bunx bivium run           # run them: vitest run tests/Button.test.ts …
 ```
 
 Exit status: 0 when done, 1 when `check` finds problems, 2 for an error;
-`run` exits with its command's status.
+`run` exits with its command's status, or 130 on Ctrl-C.
 
 ## Common tasks
 
@@ -81,9 +87,6 @@ bivium why tests/Button.test.ts
 
 # What bivium can't see, each with its fix
 bivium check
-
-# Which files reach the most tests
-bivium graph --top 10
 
 # In GitHub Actions: write each suite's selection to the step's outputs
 bivium plan origin/main --github

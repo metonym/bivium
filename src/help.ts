@@ -63,7 +63,7 @@ ${example(p, "fail CI when a file bivium can't follow reaches a test", "bivium c
 
 ${p.bold("For agents")}
   Run with --json; read ok and summary. Exit 0 done, 1 check found
-  problems, 2 a usage, config or git error; run exits with its command's.
-  With --json, an error is JSON too: error.kind (usage, config, git or
-  other), error.code and error.message.`;
+  problems, 2 a usage, config or git error; run exits with its command's,
+  or 130 on Ctrl-C. With --json, an error is JSON too: error.kind (usage,
+  config, git or other), error.code and error.message.`;
 }

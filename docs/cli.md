@@ -108,8 +108,7 @@ When every test is selected, the suite's `root` goes there instead,
 so a runner that would run every suite's tests runs only this one's;
 `runAll` in the config replaces the command for that case.
 When no test is selected, `run` skips the command and exits 0.
-Otherwise it exits with the command's status,
-or 130 when Ctrl-C interrupted it.
+Otherwise it exits with the command's status.
 
 On a terminal, it opens as `plan` does, names the suites it didn't run,
 echoes the command, then closes with the result:
@@ -132,6 +131,19 @@ then the runner's output.
 ```sh
 bivium run --suite e2e
 ```
+
+Ctrl-C reaches the runner too, as one job;
+`run` waits for the runner to stop, says what stopped it, and exits 130:
+
+```console
+✗ unit stopped by Ctrl-C · 1.04 s
+```
+
+A second Ctrl-C, while the runner cleans up, kills it and exits at once.
+`SIGTERM` reaches only `run`, which passes it to the runner,
+and exits 143.
+Piped, or for a coding agent, the line is on
+stderr: `bivium run: unit stopped by Ctrl-C after 1.04 s`.
 
 ## why
 

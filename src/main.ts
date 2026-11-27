@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { appendFileSync, realpathSync } from "node:fs";
 import {
   basename,
@@ -19,6 +19,12 @@ import { BiviumError, type BiviumErrorCode, didYouMean } from "./errors.ts";
 import { formatGraph, graphReport } from "./fanin.ts";
 import { usage } from "./help.ts";
 import { duration } from "./human.ts";
+import {
+  EXIT_INTERRUPTED,
+  handleInterrupt,
+  type Interrupt,
+  type SignalTarget,
+} from "./live.ts";
 import { formatSelection } from "./plan.ts";
 import {
   aligned,
@@ -82,6 +88,9 @@ export interface Io {
   stderr: boolean;
   env: Readonly<Record<string, string | undefined>>;
   writeError: (text: string) => void;
+  // The process, so a run stops on Ctrl-C and SIGTERM; without it, a
+  // signal does what it does by default.
+  signals?: SignalTarget;
 }
 
 // A caller in the same process, such as a test, gets what a pipe gets,
@@ -731,35 +740,135 @@ async function runCommand(
       `${out.paint.dim(shownCommand([program, ...args], bare, files))}\n`,
     );
   }
+  return await runSuite(program, args, root, suite.name, out, human);
+}
+
+type Ended = {
+  code: number | null;
+  signal: NodeJS.Signals | null;
+  error?: NodeJS.ErrnoException;
+};
+
+const SIGNAL_NAMES = { SIGINT: "Ctrl-C", SIGTERM: "SIGTERM" } as const;
+
+// A runner started from a terminal gets Ctrl-C with bivium, as one job,
+// so bivium passes it on only after this long, for a run stopped from
+// outside, as by `kill -INT`: sooner, it would be a runner's second
+// Ctrl-C, which quits most of them before they clean up.
+const PASS_ON_MS = 1000;
+
+// The runner owns the terminal while it runs: its own progress, colors
+// and failures. bivium only waits, and then says how the run ended; on
+// Ctrl-C or SIGTERM it waits for the runner to stop and says so, and a
+// second Ctrl-C kills the runner and exits at once.
+async function runSuite(
+  program: string,
+  args: string[],
+  root: string,
+  name: string,
+  out: Out,
+  human: boolean,
+): Promise<number> {
   const started = nowMs();
-  const result = spawnSync(program, args, { cwd: root, stdio: "inherit" });
-  // Because Ctrl-C reaches the runner too, it ends by the signal with no
-  // status, and that's an interrupted run, not a failed one (exit 130).
-  const interrupted = result.signal === "SIGINT";
-  const status = interrupted ? 130 : (result.status ?? 1);
-  if (human) {
+  const child = spawn(program, args, { cwd: root, stdio: "inherit" });
+  const ended = new Promise<Ended>((resolve) => {
+    // A program that doesn't exist fails to spawn, with no exit.
+    child.once("error", (error) =>
+      resolve({ code: null, signal: null, error }),
+    );
+    child.once("exit", (code, signal) => resolve({ code, signal }));
+  });
+  let stoppedBy: keyof typeof SIGNAL_NAMES | undefined;
+  let closed: number | undefined;
+  const close = (result: Ended): number => {
+    if (closed !== undefined) return closed;
+    // A runner that never started ran no test, so the run is broken,
+    // not failed.
+    if (result.error !== undefined) {
+      console.error(
+        result.error.code === "ENOENT"
+          ? `bivium run: suite "${name}" runs ${program}, which isn't on PATH; run bivium through bunx, npx or a package script, which put node_modules/.bin on it`
+          : `bivium run: suite "${name}" couldn't start ${program}: ${result.error.message}`,
+      );
+      closed = 2;
+      return closed;
+    }
+    // Because Ctrl-C reaches the runner too, it may end, by the signal or
+    // with 130, before bivium hears it, and that's an interrupted run, not
+    // a failed one.
+    const by =
+      stoppedBy ??
+      (result.signal === "SIGINT" || result.code === EXIT_INTERRUPTED
+        ? "SIGINT"
+        : undefined);
+    closed =
+      by === "SIGTERM"
+        ? 143
+        : by === "SIGINT"
+          ? EXIT_INTERRUPTED
+          : (result.code ?? 1);
     const took = duration(nowMs() - started);
-    const name = suite.name;
+    if (by !== undefined && !human) {
+      out.io.writeError(
+        `bivium run: ${name} stopped by ${SIGNAL_NAMES[by]} after ${took}\n`,
+      );
+    }
+    if (!human) return closed;
     console.log(
       `\n${
-        interrupted
-          ? failLine(out.paint, `${name} interrupted`, took)
-          : status === 0
+        by !== undefined
+          ? failLine(out.paint, `${name} stopped by ${SIGNAL_NAMES[by]}`, took)
+          : closed === 0
             ? closingLine(out.paint, `${name} passed`, took)
             : failLine(
                 out.paint,
                 `${name} failed`,
-                `${result.signal ?? `exit ${status}`}${SEPARATOR}${took}`,
+                `${result.signal ?? `exit ${closed}`}${SEPARATOR}${took}`,
               )
       }`,
     );
+    return closed;
+  };
+  const { signals } = out.io;
+  if (signals === undefined) return close(await ended);
+  let interrupt: Interrupt | undefined;
+  try {
+    return await new Promise<number>((resolve) => {
+      interrupt = handleInterrupt({
+        // The exit is main's to make, so the output is flushed first.
+        process: {
+          on: (event, listener) => signals.on(event, listener),
+          off: (event, listener) => signals.off(event, listener),
+          exit: resolve,
+        },
+        write: (text) => process.stdout.write(text),
+        terminal: out.io.stdout,
+        async onStop(signal) {
+          stoppedBy = signal;
+          if (signal === "SIGTERM") child.kill("SIGTERM");
+          else {
+            const pass = setTimeout(() => child.kill("SIGINT"), PASS_ON_MS);
+            pass.unref();
+          }
+          close(await ended);
+        },
+        onQuit() {
+          child.kill("SIGKILL");
+          close({ code: null, signal: "SIGKILL" });
+        },
+      });
+      void ended.then((result) => {
+        if (stoppedBy === undefined) resolve(close(result));
+      });
+    });
+  } finally {
+    interrupt?.dispose();
   }
-  return status;
 }
 
 // The command as run, to copy; when it's too long for one line, the
 // command without its files and how many, since a cut list of files would
-// run something else.
+// run something else, and where to find them, when that fits too.
 function shownCommand(
   whole: readonly string[],
   bare: readonly string[],
@@ -767,7 +876,9 @@ function shownCommand(
 ): string {
   const line = `$ ${whole.join(" ")}`;
   if (textWidth(line) <= MEASURE) return line;
-  return `$ ${bare.join(" ")} ${SEPARATOR.trim()} ${plural(files, "file")}, as bivium plan --list names them`;
+  const counted = `$ ${bare.join(" ")}${SEPARATOR}${plural(files, "file")}`;
+  const pointed = `${counted}, as bivium plan --list names them`;
+  return textWidth(pointed) <= MEASURE ? pointed : counted;
 }
 
 // On a terminal a run opens as plan does, so the two read alike, and
