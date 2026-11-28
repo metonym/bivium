@@ -144,13 +144,16 @@ export function lexHost(src: string, out: Lexed, host: Host): void {
   }
 }
 
-// A tag's `src`/`href`, unless it's a URL.
+// A tag's `src`/`href`, unless it's a URL. A root-absolute one, as Vite's
+// `/src/main.ts`, stays as written: the resolver finds the folder it's
+// served from.
 function ref(tag: string, out: Lexed) {
   const match = TAG_REF.exec(tag);
   const value = match && (match[1] ?? match[2] ?? match[3]);
   if (value && !URL_REF.test(value)) {
     out.imports.push({
-      specifier: RELATIVE.test(value) ? value : `./${value}`,
+      specifier:
+        RELATIVE.test(value) || value.startsWith("/") ? value : `./${value}`,
     });
   }
 }

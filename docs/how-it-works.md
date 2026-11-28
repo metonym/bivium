@@ -30,6 +30,10 @@ A one-pass lexer reads the code in these files:
 - `.vue` and `.astro`: the scripts;
 - `.html`: the scripts, and the `script[src]`,
   `link[href]` and `iframe[src]`.
+  A root-absolute one, as Vite's `/src/main.ts`,
+  resolves from the page's folder, or the nearest folder above it that
+  has the file, since the folder a site is served from isn't in
+  the page.
 
 Only code counts: an import spelled in a string
 or a comment adds no edge.

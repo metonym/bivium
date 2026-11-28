@@ -499,6 +499,20 @@ export function createResolver({
     const { dir, relative, scope } = last;
     // A subpath import's leading `#` isn't a hash.
     const hash = specifier.startsWith("#") ? "#" : "";
+    // A page's root-absolute URL resolves from the folder it's served
+    // from, which bivium can't know: the page's own folder, as Vite's
+    // index.html, or the nearest folder above it that has the file.
+    if (from.endsWith(".html") && /^\/(?!\/)/.test(specifier)) {
+      if (relative.has(specifier)) return relative.get(specifier);
+      const path = `.${specifier.replace(QUERY, "")}`;
+      let resolved: Resolution;
+      for (let at = dir; resolved === undefined; at = posix.dirname(at)) {
+        resolved = resolveRelative(at, path);
+        if (at === "." || at === "" || at === "/") break;
+      }
+      relative.set(specifier, resolved);
+      return resolved;
+    }
     const isRelative = RELATIVE.test(specifier);
     const memo = isRelative ? relative : scope.resolved;
     if (memo.has(specifier)) return memo.get(specifier);
