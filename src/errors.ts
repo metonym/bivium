@@ -1,3 +1,5 @@
+import { nearest } from "./terminal.ts";
+
 /**
  * What a caller does about an error: `usage`, bivium was called wrong;
  * `config`, the config can't be found, read, or is invalid; `git`, git
@@ -76,54 +78,10 @@ export class BiviumError extends Error {
   }
 }
 
-// A swap of two neighbors counts as one edit (optimal string alignment),
-// so "plna" is one edit from "plan".
-function distance(a: string, b: string): number {
-  // invariant: d(i, j) is the edits from a's first i characters to b's
-  // first j.
-  const width = b.length + 1;
-  const cells = new Uint32Array((a.length + 1) * width);
-  const d = (i: number, j: number) => cells[i * width + j] ?? 0;
-  for (let i = 0; i <= a.length; i++) cells[i * width] = i;
-  for (let j = 0; j <= b.length; j++) cells[j] = j;
-  for (let i = 1; i <= a.length; i++) {
-    for (let j = 1; j <= b.length; j++) {
-      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-      let best = Math.min(
-        d(i - 1, j) + 1,
-        d(i, j - 1) + 1,
-        d(i - 1, j - 1) + cost,
-      );
-      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
-        best = Math.min(best, d(i - 2, j - 2) + 1);
-      }
-      cells[i * width + j] = best;
-    }
-  }
-  return d(a.length, b.length);
-}
-
-function closest(
-  input: string,
-  candidates: Iterable<string>,
-): string | undefined {
-  const most = Math.max(1, Math.floor(input.length / 3));
-  let best: string | undefined;
-  let bestDistance = most + 1;
-  for (const candidate of candidates) {
-    const d = distance(input, candidate);
-    if (d < bestDistance) {
-      best = candidate;
-      bestDistance = d;
-    }
-  }
-  return best;
-}
-
 export function didYouMean(
   input: string,
   candidates: Iterable<string>,
 ): string {
-  const match = closest(input, candidates);
+  const match = nearest(input, candidates);
   return match === undefined ? "" : ` (did you mean ${match}?)`;
 }

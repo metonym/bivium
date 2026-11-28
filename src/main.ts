@@ -21,8 +21,8 @@ import { usage } from "./help.ts";
 import { duration } from "./human.ts";
 import {
   EXIT_INTERRUPTED,
+  exitCodeOf,
   handleInterrupt,
-  type Interrupt,
   type SignalTarget,
 } from "./live.ts";
 import { formatSelection } from "./plan.ts";
@@ -831,38 +831,38 @@ async function runSuite(
   };
   const { signals } = out.io;
   if (signals === undefined) return close(await ended);
-  let interrupt: Interrupt | undefined;
+  // The exit is main's to make, so the output is flushed first; only a
+  // second Ctrl-C exits at once.
+  const interrupt = handleInterrupt({
+    process: signals,
+    exit: false,
+    write: (text) => process.stdout.write(text),
+    terminal: out.io.stdout,
+    async onStop(signal) {
+      stoppedBy = signal;
+      if (signal === "SIGTERM") child.kill("SIGTERM");
+      else {
+        const pass = setTimeout(() => child.kill("SIGINT"), PASS_ON_MS);
+        pass.unref();
+      }
+      close(await ended);
+    },
+    onQuit() {
+      child.kill("SIGKILL");
+      close({ code: null, signal: "SIGKILL" });
+    },
+  });
   try {
-    return await new Promise<number>((resolve) => {
-      interrupt = handleInterrupt({
-        // The exit is main's to make, so the output is flushed first.
-        process: {
-          on: (event, listener) => signals.on(event, listener),
-          off: (event, listener) => signals.off(event, listener),
-          exit: resolve,
-        },
-        write: (text) => process.stdout.write(text),
-        terminal: out.io.stdout,
-        async onStop(signal) {
-          stoppedBy = signal;
-          if (signal === "SIGTERM") child.kill("SIGTERM");
-          else {
-            const pass = setTimeout(() => child.kill("SIGINT"), PASS_ON_MS);
-            pass.unref();
-          }
-          close(await ended);
-        },
-        onQuit() {
-          child.kill("SIGKILL");
-          close({ code: null, signal: "SIGKILL" });
-        },
-      });
-      void ended.then((result) => {
-        if (stoppedBy === undefined) resolve(close(result));
-      });
-    });
+    const result = await ended;
+    // Settled, since the Ctrl-C that stops the runner reaches bivium
+    // too, and can come after the runner has ended; onStop then closes
+    // the run.
+    const signal = await interrupt.settle();
+    if (signal === undefined) return close(result);
+    await interrupt.stopped;
+    return exitCodeOf(signal);
   } finally {
-    interrupt?.dispose();
+    interrupt.dispose();
   }
 }
 
@@ -928,6 +928,23 @@ function commandAt(argv: string[]) {
 }
 
 const COMMANDS = Object.keys(FLAGS);
+const EVERY_FLAG = [
+  ...new Set([...Object.values(FLAGS).flat(), "--help", "--version"]),
+];
+
+// A flag no command takes, given with no command, as `bivium --confgi`,
+// is named as a typo, since asking which command would hide it.
+function unknownFlag(argv: readonly string[]): string | undefined {
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === undefined || !arg.startsWith("-") || arg === "-") continue;
+    const equals = arg.startsWith("--") ? arg.indexOf("=") : -1;
+    const flag = equals === -1 ? arg : arg.slice(0, equals);
+    if (!EVERY_FLAG.includes(flag)) return flag;
+    if (VALUED.has(arg)) i++;
+  }
+  return undefined;
+}
 
 // Whether the caller asked for JSON, so an error is printed as JSON too.
 function wantsJson(argv: string[]) {
@@ -968,6 +985,16 @@ export async function main(argv: string[], io: Io = PIPED): Promise<number> {
       fitTerminal(usage(out.paint), out.io.stdout, process.stdout.columns),
     );
     return 0;
+  }
+  const typo = command === undefined ? unknownFlag(argv) : undefined;
+  if (typo !== undefined) {
+    return fail(
+      argv,
+      usageError(
+        "BV_UNKNOWN_OPTION",
+        `bivium: unknown option ${typo}${didYouMean(typo, EVERY_FLAG)}`,
+      ),
+    );
   }
   if (command === undefined) {
     return fail(
