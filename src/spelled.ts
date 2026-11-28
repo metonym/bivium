@@ -167,8 +167,10 @@ export async function spelledPaths(
     const suites = spelling.get(node) ?? [];
     // The tests a change to the file selects: what a path it spells must
     // select too. For a test, itself; for a helper, the tests it reaches.
+    // Not a test that reads the file as text, as a formatter's does: it
+    // runs none of the paths the file spells.
     const through = [
-      ...affectedBy(graph, [node], { includeUnknown: false }),
+      ...affectedBy(graph, [node], { includeUnknown: false, readers: false }),
     ].filter((path) => suites.some((suite) => suite.isTest(path)));
     if (source === undefined) continue;
     const seen = new Set<string>();
