@@ -14,7 +14,7 @@ import { version } from "../package.json" with { type: "json" };
 import { check, failed, formatReport, summarize } from "./check.ts";
 import { type Computed, computePlan, prepare } from "./compute.ts";
 import type { ResolvedConfig } from "./config.ts";
-import { agentVariable, githubOutputPath, nowMs } from "./env.ts";
+import { githubOutputPath, nowMs } from "./env.ts";
 import { BiviumError, type BiviumErrorCode, didYouMean } from "./errors.ts";
 import { formatGraph, graphReport } from "./fanin.ts";
 import { usage } from "./help.ts";
@@ -34,6 +34,7 @@ import {
   failLine,
   fitTerminal,
   headerRow,
+  isAgent,
   isDumb,
   MEASURE,
   type Paint,
@@ -126,7 +127,7 @@ function colorAsked(argv: readonly string[]): boolean | undefined {
 }
 
 function outFor(io: Io, argv: readonly string[], startMs: number): Out {
-  const agent = agentVariable(io.env) !== undefined;
+  const agent = isAgent(io.env);
   const forced = colorAsked(argv);
   return {
     io,
