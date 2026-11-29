@@ -147,6 +147,8 @@ These keys set which files it reads and how it resolves imports.
 A changed file outside the roots that isn't ignored runs everything.
 That is the backstop for wiring the graph can't see,
 such as a CI workflow.
+`check` fails on an annotation or config glob that matches files outside
+the roots, and names what to add.
 
 `alias` is tried before tsconfig `paths` and `package.json` `exports`.
 A key ending in `/` is a prefix, as Vite reads it:

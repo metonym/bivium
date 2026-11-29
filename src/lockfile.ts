@@ -420,6 +420,12 @@ function parseManifest(text: string | undefined) {
   }
 }
 
+// `check` doesn't count these as outside the roots, since a change to one
+// is read as a package diff, which seeds its readers wherever they are.
+export function isPackageFile(file: string): boolean {
+  return FORMATS.has(file) || MANIFEST.test(file);
+}
+
 // `undefined` only when no root lockfile or `package.json` changed. `base`
 // reads the merge base, `head` the working tree.
 export async function readPackageDiff(

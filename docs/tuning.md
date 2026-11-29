@@ -175,7 +175,8 @@ under the config's file.
 Two cases aren't dead.
 An ignored file the graph reads still starts a walk to the tests that
 reach it.
-A change outside the roots runs everything.
+A change outside the roots runs everything; `check` reports that apart,
+as a [glob outside the roots](#globs-outside-the-roots).
 
 A glob that's dead on purpose goes in `deadGlobs` with a reason:
 
@@ -188,6 +189,28 @@ deadGlobs: [
   },
 ],
 ```
+
+## Globs outside the roots
+
+A change to a file outside `roots` runs everything,
+so a glob that points outside them never selects only its file's tests.
+`check` fails on such a glob, in the same places it looks for dead ones,
+and names the path to add to `roots`:
+
+```console
+$ bunx bivium check
+bivium can follow every file a test reaches
+1 glob outside roots
+
+glob outside `roots`: a change to a match runs everything · 1 glob in 1 file
+  └ tests/scripts/strings.test.ts:1  reads i18n/strings.json: 1 match outside…
+  fix add `i18n` to `roots`: a change outside them runs everything
+
+✗ 1 glob outside roots · checked in 261 ms · --all for every file
+```
+
+A match that's ignored, a `self` file or a suite's `wiring` doesn't
+count: a change to it already does what the config says.
 
 ## Related
 

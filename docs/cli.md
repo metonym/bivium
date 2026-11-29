@@ -233,6 +233,7 @@ The sections cover:
   (see [A change no test reaches](tuning.md#a-change-no-test-reaches));
 - `tsconfig.json` files that don't parse;
 - [dead globs](tuning.md#dead-globs);
+- [globs that match files outside `roots`](tuning.md#globs-outside-the-roots);
 - repository paths a test spells that nothing declares.
 
 `check` exits 1 on any of these:
@@ -242,6 +243,7 @@ The sections cover:
   list, or an entry whose dependencies are all known;
 - a dead glob `deadGlobs` doesn't allow,
   or a `deadGlobs` entry that matches none;
+- a glob that matches files outside `roots`;
 - a repository path a test spells that nothing declares.
 
 Options:

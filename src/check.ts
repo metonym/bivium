@@ -2,7 +2,7 @@ import { statSync } from "node:fs";
 import { join, posix } from "node:path";
 
 import type { Computed } from "./compute.ts";
-import type { ResolvedConfig } from "./config.ts";
+import { inRoot, type ResolvedConfig } from "./config.ts";
 import { fanIn } from "./fanin.ts";
 import { globToRegExp } from "./glob.ts";
 import { walksByTypes } from "./graph.ts";
@@ -14,6 +14,7 @@ import {
   sourceOf,
   specifierLine,
 } from "./locate.ts";
+import { isPackageFile } from "./lockfile.ts";
 import { orphanOf } from "./plan.ts";
 import { aliasPath } from "./resolve.ts";
 import { type Extraction, finish } from "./scan.ts";
@@ -67,6 +68,21 @@ interface DeadGlob {
   fix: string;
 }
 
+interface OutsideGlob {
+  node: string;
+  kind: GlobKind;
+  glob: string;
+  // The matches outside the roots, a change to which runs everything
+  // instead of selecting the node: how many of all, and the first.
+  matches: number;
+  outside: number;
+  examples: string[];
+  // What to add to `roots` to bring them in.
+  roots: string[];
+  at?: string;
+  fix: string;
+}
+
 export interface Report {
   // Nodes whose dependencies the graph can't read: each runs on any change.
   unknown: Unknown[];
@@ -77,6 +93,9 @@ export interface Report {
   unparsedTsconfigs: { file: string; reason: string }[];
   // Globs that miss changes they name, less those `deadGlobs` allows.
   deadGlobs: DeadGlob[];
+  // Globs that match files outside the roots, so a change to one runs
+  // everything instead of selecting the node.
+  outsideRoots: OutsideGlob[];
   // `deadGlobs` entries that match no dead glob.
   staleDeadGlobs: { file: string; glob: string; reason: string; fix: string }[];
   // With `knownUnknowns` in the config: the unknown nodes some test reaches
@@ -249,21 +268,37 @@ function problemOf(
 }
 
 type Found = Omit<DeadGlob, "at">;
+type Outside = Omit<OutsideGlob, "at">;
+
+interface Problems {
+  dead: Found[];
+  outside: Outside[];
+}
+
+interface Filters {
+  skipped: (file: string) => boolean;
+  isOutside: (file: string) => boolean;
+}
+
+function matchesOf(
+  patterns: readonly RegExp[],
+  listed: readonly string[],
+): string[] {
+  return listed.filter((file) => patterns.some((re) => re.test(file)));
+}
 
 // A glob is dead when a change it names can't select its node: it matches
 // no file, or a file the planner skips. `ignore` means "not a seed", never
 // "not a node" (`classify`), so a skipped file is an ignored one outside
 // the graph. A match outside the roots that isn't ignored runs everything,
-// which selects the node too.
+// which selects the node too, but every other test with it: `outsideOf`.
 function deadOf(
   node: string,
   kind: GlobKind,
   glob: string,
-  patterns: RegExp[],
-  listed: string[],
+  matches: readonly string[],
   skipped: (file: string) => boolean,
 ): Found | undefined {
-  const matches = listed.filter((file) => patterns.some((re) => re.test(file)));
   const ignored = sorted(matches.filter(skipped));
   const problem = problemOf(matches.length, ignored.length);
   if (problem === undefined) return undefined;
@@ -282,17 +317,76 @@ function deadOf(
   };
 }
 
+// The directory the files share, or else each top-level path they're
+// under: the least `roots` has to grow by to read them all.
+function rootsFor(files: readonly string[]): string[] {
+  const dirs = files.map((file) => posix.dirname(file));
+  let common = dirs[0] ?? ".";
+  for (const dir of dirs) {
+    while (common !== "." && dir !== common && !dir.startsWith(`${common}/`)) {
+      common = posix.dirname(common);
+    }
+  }
+  if (common !== ".") return [common];
+  return sorted(new Set(files.map((file) => file.split("/")[0] ?? file)));
+}
+
+function listOf(names: readonly string[]): string {
+  const quoted = names.map((name) => `\`${name}\``);
+  const last = quoted.pop() ?? "";
+  return quoted.length === 0 ? last : `${quoted.join(", ")} and ${last}`;
+}
+
+// A change to a match outside the roots runs everything, so the glob
+// widens every plan that touches one, where in the roots it would select
+// only the node's tests.
+function outsideOf(
+  node: string,
+  kind: GlobKind,
+  glob: string,
+  matches: readonly string[],
+  isOutside: (file: string) => boolean,
+): Outside | undefined {
+  const outside = sorted(matches.filter(isOutside));
+  if (outside.length === 0) return undefined;
+  const roots = rootsFor(outside);
+  return {
+    node,
+    kind,
+    glob,
+    matches: matches.length,
+    outside: outside.length,
+    examples: outside.slice(0, EXAMPLES),
+    roots,
+    fix: `add ${listOf(roots)} to \`roots\`: a change outside them runs everything`,
+  };
+}
+
+function problemsOf(
+  node: string,
+  kind: GlobKind,
+  glob: string,
+  matches: readonly string[],
+  { skipped, isOutside }: Filters,
+  found: Problems,
+): void {
+  const dead = deadOf(node, kind, glob, matches, skipped);
+  if (dead) found.dead.push(dead);
+  const outside = outsideOf(node, kind, glob, matches, isOutside);
+  if (outside) found.outside.push(outside);
+}
+
 // A key no node matches is dead, since it applies to nothing. A value is
 // dead as an annotation's glob is, over what it matches for every node its
 // key matches: a snapshot glob that most tests' captures miss is alive
 // while some test's hits.
-function configDeadGlobs(
+function configProblems(
   config: ResolvedConfig,
   { graph, listed }: Computed,
-  skipped: (file: string) => boolean,
-): Found[] {
+  filters: Filters,
+): Problems {
   const file = config.file ?? "the config";
-  const found: Found[] = [];
+  const found: Problems = { dead: [], outside: [] };
   const entries = [
     ...config.generated.map((map) => ["edges", map] as const),
     ...config.reads.map((map) => ["reads", map] as const),
@@ -308,7 +402,7 @@ function configDeadGlobs(
       for (const [i, re] of targets.entries()) patterns[i]?.set(re.source, re);
     }
     if (!matched) {
-      found.push({
+      found.dead.push({
         node: file,
         kind,
         glob: map.key,
@@ -322,67 +416,86 @@ function configDeadGlobs(
     }
     for (const [i, glob] of map.values.entries()) {
       const expanded = [...(patterns[i]?.values() ?? [])];
-      const dead = deadOf(file, kind, glob, expanded, listed, skipped);
-      if (dead) found.push(dead);
+      const matches = matchesOf(expanded, listed);
+      problemsOf(file, kind, glob, matches, filters, found);
     }
   }
   for (const suite of config.suites) {
     for (const glob of suite.setup) {
-      const pattern = globToRegExp(glob);
-      const dead = deadOf(file, "setup", glob, [pattern], listed, skipped);
-      if (dead) found.push(dead);
+      const matches = matchesOf([globToRegExp(glob)], listed);
+      problemsOf(file, "setup", glob, matches, filters, found);
     }
   }
   return found;
 }
 
-async function findDeadGlobs(
+interface Located {
+  node: string;
+  kind: GlobKind;
+  glob: string;
+  at?: string;
+}
+
+async function findGlobProblems(
   root: string,
   config: ResolvedConfig,
   computed: Computed,
-): Promise<DeadGlob[]> {
+): Promise<{ dead: DeadGlob[]; outside: OutsideGlob[] }> {
   const { graph, extractions, listed } = computed;
-  const skipped = (file: string) => config.isIgnored(file) && !graph.has(file);
-  const found: Found[] = [];
+  const filters: Filters = {
+    skipped: (file) => config.isIgnored(file) && !graph.has(file),
+    // What `classify` runs everything for: a file outside the graph and
+    // the roots that no rule covers, of the config's or of its own.
+    isOutside: (file) =>
+      !graph.has(file) &&
+      !config.roots.some((path) => inRoot(file, path)) &&
+      !config.isIgnored(file) &&
+      !config.isSelf(file) &&
+      !config.suites.some((suite) => suite.isWiring(file)) &&
+      !isPackageFile(file),
+  };
+  const found: Problems = { dead: [], outside: [] };
   for (const node of graph.keys()) {
     const extraction = extractions.get(node);
     if (!extraction) continue;
     for (const { kind, glob, pattern } of declaredGlobs(node, extraction)) {
-      const dead = deadOf(node, kind, glob, [pattern], listed, skipped);
-      if (dead) found.push(dead);
+      const matches = matchesOf([pattern], listed);
+      problemsOf(node, kind, glob, matches, filters, found);
     }
   }
-  const configured = configDeadGlobs(config, computed, skipped);
+  const configured = configProblems(config, computed, filters);
   const nodes = [
-    ...new Set([
-      ...found.map(({ node }) => node),
-      ...configured.map(({ node }) => node),
-    ]),
+    ...new Set(
+      [found, configured].flatMap(({ dead, outside }) =>
+        [...dead, ...outside].map(({ node }) => node),
+      ),
+    ),
   ];
   const texts = await Promise.all(nodes.map((node) => sourceOf(root, node)));
   const sources = new Map(
     nodes.map((node, i): [string, string | undefined] => [node, texts[i]]),
   );
-  const locate = (
-    dead: Found,
-    line: (source: string) => number | undefined,
-  ) => {
-    const source = sources.get(dead.node);
-    const at = source === undefined ? undefined : line(source);
-    return at === undefined ? dead : { ...dead, at: `${dead.node}:${at}` };
+  const locate =
+    (annotated: boolean) =>
+    <T extends Located>(entry: T): T => {
+      const source = sources.get(entry.node);
+      if (source === undefined) return entry;
+      const at =
+        annotated && entry.kind !== "glob"
+          ? annotationLine(source, TAGS[entry.kind], entry.glob)
+          : specifierLine(source, entry.glob);
+      return at === undefined ? entry : { ...entry, at: `${entry.node}:${at}` };
+    };
+  return {
+    dead: [
+      ...found.dead.map(locate(true)),
+      ...configured.dead.map(locate(false)),
+    ],
+    outside: [
+      ...found.outside.map(locate(true)),
+      ...configured.outside.map(locate(false)),
+    ],
   };
-  return [
-    ...found.map((dead) =>
-      locate(dead, (source) =>
-        dead.kind === "glob"
-          ? specifierLine(source, dead.glob)
-          : annotationLine(source, TAGS[dead.kind], dead.glob),
-      ),
-    ),
-    ...configured.map((dead) =>
-      locate(dead, (source) => specifierLine(source, dead.glob)),
-    ),
-  ];
 }
 
 const CONFIG_FILE =
@@ -496,7 +609,8 @@ export async function check(
     reason,
   }));
   step("finding dead globs", 0.1);
-  const dead = await findDeadGlobs(root, config, computed);
+  const globs = await findGlobProblems(root, config, computed);
+  const { dead } = globs;
   // The longest phase by far, since it reads every string in every file
   // a test reaches.
   const spelling = "finding paths nothing declares";
@@ -517,6 +631,7 @@ export async function check(
     deadGlobs: dead.filter(
       (found) => !config.deadGlobs.some((entry) => allows(entry, found)),
     ),
+    outsideRoots: globs.outside,
     unlistedUnknowns: config.knownUnknowns
       ? unknown
           .filter(
@@ -549,6 +664,15 @@ function summary({ problem, matches, ignored, examples }: DeadGlob) {
   return `${problem} (${count}: ${shown.join(", ")})`;
 }
 
+function outsideSummary({ matches, outside, examples }: OutsideGlob) {
+  const shown = [...examples, ...(outside > examples.length ? ["…"] : [])];
+  const count =
+    outside === matches
+      ? plural(outside, "match", "matches")
+      : `${outside} of ${matches} matches`;
+  return `${count} outside (${shown.join(", ")})`;
+}
+
 function widening(report: Report): Unknown[] {
   return report.unknown.filter((node) => node.tests.length > 0);
 }
@@ -559,6 +683,7 @@ export function failed(report: Report, max: number | undefined): boolean {
     report.unlistedUnknowns.length > 0 ||
     report.staleKnownUnknowns.length > 0 ||
     report.deadGlobs.length > 0 ||
+    report.outsideRoots.length > 0 ||
     report.staleDeadGlobs.length > 0 ||
     report.undeclaredPaths.length > 0
   );
@@ -604,6 +729,7 @@ interface Summary {
   fallbackReasons: Record<string, number>;
   unparsedTsconfigs: number;
   deadGlobs: number;
+  outsideRoots: number;
   staleDeadGlobs: number;
   unlistedUnknowns: number;
   staleKnownUnknowns: number;
@@ -635,6 +761,7 @@ export function summarize(report: Report): Summary {
     fallbackReasons: byCount(reasons),
     unparsedTsconfigs: report.unparsedTsconfigs.length,
     deadGlobs: report.deadGlobs.length,
+    outsideRoots: report.outsideRoots.length,
     staleDeadGlobs: report.staleDeadGlobs.length,
     unlistedUnknowns: report.unlistedUnknowns.length,
     staleKnownUnknowns: report.staleKnownUnknowns.length,
@@ -836,6 +963,16 @@ function otherSections(report: Report): Section[] {
       fix: found.fix,
     })),
   });
+  const outside = report.outsideRoots;
+  add({
+    title: "glob outside `roots`: a change to a match runs everything",
+    count: `${plural(outside.length, "glob")} in ${plural(new Set(outside.map(({ node }) => node)).size, "file")}`,
+    examples: outside.map((found) => ({
+      place: found.at ?? found.node,
+      detail: `${found.kind} ${found.glob}: ${outsideSummary(found)}`,
+      fix: found.fix,
+    })),
+  });
   add({
     title: "`deadGlobs` entry that matches no dead glob",
     count: plural(report.staleDeadGlobs.length, "entry", "entries"),
@@ -918,6 +1055,9 @@ function context(counts: Summary, max: number | undefined): string[] {
       ? plural(counts.undeclaredPaths, "undeclared path")
       : "",
     counts.deadGlobs > 0 ? plural(counts.deadGlobs, "dead glob") : "",
+    counts.outsideRoots > 0
+      ? plural(counts.outsideRoots, "glob outside roots", "globs outside roots")
+      : "",
     counts.staleDeadGlobs > 0
       ? plural(
           counts.staleDeadGlobs,
@@ -977,6 +1117,7 @@ function failures(counts: Summary, max: number | undefined): string[] {
     [counts.unlistedUnknowns, "unlisted unknown", "unlisted unknowns"],
     [counts.undeclaredPaths, "undeclared path", "undeclared paths"],
     [counts.deadGlobs, "dead glob", "dead globs"],
+    [counts.outsideRoots, "glob outside roots", "globs outside roots"],
     [
       counts.staleKnownUnknowns + counts.staleDeadGlobs,
       "stale entry",
