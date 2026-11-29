@@ -28,6 +28,14 @@ import { BiviumError, didYouMean } from "./errors.ts";
 import { duration } from "./human.ts";
 import { formatSelection } from "./plan.ts";
 import {
+  durationsOf,
+  loadTimings,
+  longestFirst,
+  type Sharding,
+  shardPlan,
+  timingsWarning,
+} from "./shards.ts";
+import {
   aligned,
   closingLine,
   createProgress,
@@ -35,6 +43,7 @@ import {
   headerRow,
   isDumb,
   MEASURE,
+  MISSING,
   type Paint,
   plural,
   RULE,
@@ -44,7 +53,7 @@ import {
   truncatePath,
   truncateWords,
 } from "./terminal.ts";
-import type { FullRunCause, Selection } from "./types.ts";
+import type { FullRunCause, Selection, Shard } from "./types.ts";
 
 const WHITESPACE = /\s+/;
 const CASES_VARIABLE = "BIVIUM_CASES";
@@ -104,7 +113,53 @@ function caseNotes({ plan }: Computed, only?: string): string[] {
   );
 }
 
-function logPlan(computed: Computed) {
+// One wording for the terminal and the text format, so the two say the
+// same: with none timed, the split is by count whatever the config asks.
+function shardSummaries(
+  config: ResolvedConfig,
+  sharding: Sharding,
+): {
+  name: string;
+  summary: string;
+  where: string;
+  shards: Shard[];
+  cold: boolean;
+}[] {
+  return config.suites.flatMap(({ name, shards: spec }) => {
+    const shards = sharding.shards[name];
+    const timings = sharding.timings[name];
+    if (shards === undefined || timings === undefined) return [];
+    const files = shards.reduce((sum, shard) => sum + shard.files.length, 0);
+    const count = plural(shards.length, "shard");
+    const cold = sharding.cold.has(name);
+    if (files === 0) return [{ name, summary: count, where: "", shards, cold }];
+    // With none timed, every file counts the same, so the split is by count
+    // and a target can't be estimated.
+    if (timings.timed === 0) {
+      const summary = `${count} by file count${SEPARATOR}none timed in ${timings.file}`;
+      return [{ name, summary, where: "", shards, cold }];
+    }
+    const target =
+      typeof spec === "object"
+        ? `${SEPARATOR}target ${duration(spec.targetMs)}, max ${spec.max}`
+        : "";
+    const timed = `${timings.timed} of ${plural(files, "file")} timed`;
+    return [
+      {
+        name,
+        summary: `${count}${target}${SEPARATOR}${timed}`,
+        where: ` in ${timings.file}`,
+        shards,
+        cold,
+      },
+    ];
+  });
+}
+
+function logPlan(
+  computed: Computed,
+  sharded?: { config: ResolvedConfig; sharding: Sharding },
+) {
   const { plan, narrowed } = computed;
   for (const reason of plan.reasons) console.log(`Full run: ${reason}`);
   for (const line of plan.packages) console.log(line);
@@ -120,6 +175,60 @@ function logPlan(computed: Computed) {
     const total = plan.totals[name] ?? 0;
     logSelection(`${name} tests`, selection, total, plan.full.includes(name));
   }
+  if (sharded === undefined) return;
+  const { config, sharding } = sharded;
+  for (const { name, summary, where, shards, cold } of shardSummaries(
+    config,
+    sharding,
+  )) {
+    console.log(`${name} shards: ${summary}${where}`);
+    for (const { shard, files, estimatedMs } of shards) {
+      const estimate = cold ? "" : `, ${duration(estimatedMs)}`;
+      console.log(
+        `  shard ${shard}: ${plural(files.length, "file")}${estimate}`,
+      );
+    }
+  }
+}
+
+// More rows would push the verdict off a screen, so the rest are counted,
+// and `--json` has each.
+const SHOWN_SHARDS = 8;
+
+function shardTables(
+  paint: Paint,
+  config: ResolvedConfig,
+  sharding: Sharding,
+  several: boolean,
+) {
+  return shardSummaries(config, sharding).flatMap(
+    ({ name, summary, shards, cold }) => {
+      const note = paint.dim(
+        truncateWords(`${several ? `${name}: ` : ""}${summary}`, MEASURE),
+      );
+      if (shards.length === 0) return [];
+      const rows = shards
+        .slice(0, SHOWN_SHARDS)
+        .map(({ shard, files, estimatedMs }) => [
+          String(shard),
+          String(files.length),
+          cold ? MISSING : duration(estimatedMs),
+        ]);
+      const hidden = shards.length - rows.length;
+      return [
+        "",
+        note,
+        ...aligned(
+          [headerRow(paint, ["shard", "files", "estimate"]), ...rows],
+          [0, 1, 2],
+          paint.dim,
+        ),
+        ...(hidden > 0
+          ? [paint.dim(`  + ${plural(hidden, "more shard")}: --json for each`)]
+          : []),
+      ];
+    },
+  );
 }
 
 // On a terminal: a verdict per suite, then a count of the selected tests
@@ -216,6 +325,7 @@ async function showPlan(
   base: string,
   config: ResolvedConfig,
   computed: Computed,
+  sharding: Sharding,
 ) {
   const { paint } = out;
   const { plan, narrowed } = computed;
@@ -250,6 +360,8 @@ async function showPlan(
   lines.push(...notes.map((note) => paint.dim(truncateWords(note, MEASURE))));
   const table = countTable(paint, computed);
   if (table.length > 0) lines.push("", ...table);
+  const several = Object.keys(plan.suites).length > 1;
+  lines.push(...shardTables(paint, config, sharding, several));
   // `--list` names files only for a suite that runs some of its tests.
   const some = Object.values(plan.suites).some(({ mode }) => mode === "some");
   const cost = duration(nowMs() - out.startMs);
@@ -275,12 +387,35 @@ function githubOutput(): string {
   return output;
 }
 
+const LINE_BREAK = /[\r\n]/;
+const LINE_ENDING = /\r?\n/;
+
+// spec: GitHub reads `name=value` up to the line's end, and a value with a
+// line break as `name<<delimiter`, its lines, then the delimiter alone.
+// The delimiter is one no line of the value is, so a path can't end it.
+export function outputEntry(name: string, value: string): string {
+  if (!LINE_BREAK.test(value)) return `${name}=${value}\n`;
+  const lines = new Set(value.split(LINE_ENDING));
+  let delimiter = "BIVIUM_EOF";
+  for (let i = 1; lines.has(delimiter); i++) delimiter = `BIVIUM_EOF_${i}`;
+  return `${name}<<${delimiter}\n${value}\n${delimiter}\n`;
+}
+
+// The files joined by spaces, as `<suite>-tests` joins them, so a job
+// passes `${{ matrix.files }}` where it passed the selection.
+function matrixOf(shards: readonly { shard: number; files: string[] }[]) {
+  return JSON.stringify(
+    shards.map(({ shard, files }) => ({ shard, files: files.join(" ") })),
+  );
+}
+
 function writeOutputs(
   output: string,
   config: ResolvedConfig,
   { plan }: Computed,
+  sharding: Sharding,
 ) {
-  const lines = config.suites.map((suite) => {
+  const entries = config.suites.map((suite) => {
     const selection = plan.suites[suite.name];
     if (selection === undefined) {
       throw new BiviumError(
@@ -289,9 +424,15 @@ function writeOutputs(
       );
     }
     const cases = plan.caseLists.get(suite.name);
-    return `${suite.output}=${formatSelection(selection)}\n${cases ? `${suite.name}-cases=${cases.join(" ")}\n` : ""}`;
+    const shards = sharding.shards[suite.name];
+    return [
+      outputEntry(suite.output, formatSelection(selection)),
+      cases ? outputEntry(`${suite.name}-cases`, cases.join(" ")) : "",
+      shards ? outputEntry(`${suite.name}-matrix`, matrixOf(shards)) : "",
+      shards ? outputEntry(`${suite.name}-shards`, String(shards.length)) : "",
+    ].join("");
   });
-  appendFileSync(output, lines.join(""));
+  appendFileSync(output, entries.join(""));
 }
 
 function findSuite(config: ResolvedConfig, name: string | undefined) {
@@ -526,6 +667,13 @@ export async function runCommand(
   });
 
   if (command === "plan") {
+    const sharding = await shardPlan(root, config, computed.plan);
+    for (const suite of config.suites) {
+      const problem = sharding.timings[suite.name]?.problem;
+      if (problem !== undefined) {
+        out.io.writeError(timingsWarning("plan", suite, problem));
+      }
+    }
     if (flags.has("--json")) {
       const { suites, cases, reasons, causes, totals, packages } =
         computed.plan;
@@ -546,15 +694,17 @@ export async function runCommand(
           totals,
           packages,
           narrowed,
+          shards: sharding.shards,
+          timings: sharding.timings,
         }),
       );
     } else if (out.io.stdout && !out.agent && !flags.has("--list")) {
-      await showPlan(out, base, config, computed);
+      await showPlan(out, base, config, computed, sharding);
     } else {
       await logContext(base, config, computed);
-      logPlan(computed);
+      logPlan(computed, { config, sharding });
     }
-    if (output !== undefined) writeOutputs(output, config, computed);
+    if (output !== undefined) writeOutputs(output, config, computed, sharding);
     return 0;
   }
 
@@ -578,11 +728,22 @@ export async function runCommand(
     }
     return 0;
   }
+  // Longest first, so a runner that starts files in the order it's given
+  // starts the slowest while the rest fill in around it.
+  let files: string[] = [];
+  if (selection.mode === "some") {
+    const { recorded, problem } = await loadTimings(root, suite);
+    if (problem !== undefined) {
+      out.io.writeError(timingsWarning("run", suite, problem));
+    }
+    const tests = computed.plan.tests[suite.name] ?? [];
+    files = longestFirst(selection.files, durationsOf(tests, recorded));
+  }
   // A full run names the suite's root, since a bare `bun test` or
   // `vitest run` runs every suite's tests, not this one's.
   const [program, ...args] =
     selection.mode === "some"
-      ? commandFor(suite.run ?? "", selection.files)
+      ? commandFor(suite.run ?? "", files)
       : suite.runAll !== undefined
         ? commandFor(suite.runAll, [])
         : commandFor(

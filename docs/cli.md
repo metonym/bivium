@@ -78,6 +78,8 @@ Options:
   When a selected test needs only some of its [cases](config.md#cases),
   it writes `<name>-cases` too: the case list `run` would pass,
   separated by spaces.
+  A suite with [`shards`](config.md#shards-and-timings) also gets
+  `<name>-matrix` and `<name>-shards`, below.
 
 | Field | Holds |
 | --- | --- |
@@ -91,10 +93,75 @@ Options:
 | `causes` | the same reasons as data, each a `FullRunCause`: `{ kind, suites, file?, package?, narrower?, message }` |
 | `packages` | a line per package a lockfile or `package.json` change changed: `bun.lock: svelte 5.1.0 → 5.2.0` |
 | `narrowed` | what each [narrower](api.md#narrowers) returned |
+| `shards` | per suite with `shards`, its shards: `[{ shard, files, estimatedMs }]`, the files longest first |
+| `timings` | per suite with `shards`, what balanced them: `{ file, timed, medianMs, problem? }`, the timings file, how many of the split files it has, what a file without an entry counts as, and what's wrong with a file that doesn't parse |
 
 ```sh
 bivium plan origin/main --json
 ```
+
+### Shards
+
+For a suite with `shards`, `--github` writes the selection split for a
+CI matrix, beside `<name>-tests`:
+
+| Output | Holds |
+| --- | --- |
+| `<name>-matrix` | a JSON array, one entry per shard: `{"shard":1,"files":"a b"}`, the files separated by spaces, longest first |
+| `<name>-shards` | how many shards: `0` when no test is selected |
+
+```text
+unit-tests=all
+unit-matrix=[{"shard":1,"files":"tests/t1.test.js tests/t5.test.js"},{"shard":2,"files":"tests/t2.test.js tests/t7.test.js"},{"shard":3,"files":"tests/t3.test.js tests/t6.test.js tests/t4.test.js"}]
+unit-shards=3
+```
+
+A selection of `all` lists every test of the suite in the matrix,
+so each shard runs files it names.
+`none` gives `[]` and `0`; a matrix with no entries is an error in
+GitHub Actions, so the job skips on `0` ([CI](ci.md#shards)).
+A value with a line break is written between delimiters,
+as GitHub reads one.
+
+On a terminal, `plan` shows each shard's file count and estimated time,
+under a line that says what balanced them:
+
+```console
+$ bunx bivium plan origin/main
+300 of 1200 tests run for 3 changed files
+since origin/main (merge base 26a0b6c) · config bivium.config.json
+
+  directory      tests
+  tests/area2/     100
+  tests/area5/     100
+  tests/area8/     100
+                 ─────
+  3 directories    300
+
+4 shards · target 40.0 s, max 4 · 297 of 300 files timed
+  shard  files  estimate
+      1     75    30.8 s
+      2     74    30.8 s
+      3     75    30.8 s
+      4     76    30.8 s
+
+✓ Planned 300 tests · 113 ms · --list for the files
+```
+
+The estimate is the sum of each file's recorded duration,
+with the median for a file that has none.
+With no durations recorded, the line says the split is by file count,
+and the estimate reads `n/a`.
+A timings file that doesn't parse counts as missing,
+after a warning on stderr that names it and what's wrong:
+
+```text
+bivium plan: .bivium/timings/unit.json: not a version 1 timings file (expected { "version": 1, "files": { "<path>": <ms> } }); splitting by file count. Delete it, or rewrite it with bun test --timings=.bivium/timings/unit.json --update-timings
+```
+
+Past 8 shards, the rest are counted; `--json` has each.
+Piped, or for an agent, each shard is a
+line: `  shard 1: 75 files, 30.8 s`.
 
 ## run
 
@@ -107,7 +174,12 @@ bivium run [base] [--suite <name>]
 - `--suite <name>` picks the suite.
   Default: the first one in the config.
 
-The selected files go where the command says `{files}`, or at its end.
+The selected files go where the command says `{files}`, or at its end,
+longest first by the suite's [`timings`](config.md#shards-and-timings),
+so a runner that starts files in the order it's given starts the
+slowest first.
+Without a timings file, they go in path order;
+with one that doesn't parse, too, after a warning on stderr.
 When every test is selected, the suite's `root` goes there instead,
 so a runner that would run every suite's tests runs only this one's;
 `runAll` in the config replaces the command for that case.

@@ -53,6 +53,8 @@ a set of test files and the command that runs them.
 | `nonInputs` | Files under `root` the runner never reads, such as type-check inputs | none |
 | `types` | Whether the suite's tests can observe types | `true` |
 | `output` | The step output `plan --github` writes | `<name>-tests` |
+| `timings` | The file of each test's recorded duration | `.bivium/timings/<name>.json` |
+| `shards` | How many CI jobs to split the selection into | none |
 
 ### `run`
 
@@ -136,6 +138,69 @@ With `types: true`, JSDoc is a type,
 so it selects the file's
 importers
 ([Edits only some files can see](how-it-works.md#edits-only-some-files-can-see)).
+
+### `shards` and `timings`
+
+`shards` splits a suite's selection into shards, one per CI job,
+balanced by how long each test took:
+
+```ts
+unit: {
+  tests: "tests/**/*.test.ts",
+  run: "bun test {files}",
+  shards: { targetMs: 60_000, max: 3 },
+},
+```
+
+| `shards` | Splits into |
+|:---|:---|
+| `3` | 3 shards |
+| `{ targetMs: 60_000, max: 3 }` | the fewest shards whose slowest takes at most `targetMs`, up to `max` |
+
+A count is a whole number from 1 to 256,
+the most jobs GitHub Actions runs from one matrix, and so is `max`;
+`targetMs` is a duration in milliseconds, above 0.
+A split never has more shards than selected files,
+since a shard with none would hand its runner nothing to name,
+and most runners then run every test.
+When `max` shards can't keep each within `targetMs`,
+the plan takes the fewest that finish as soon as `max` would:
+a file longer than the target alone sets the time,
+and more shards past that sit idle.
+
+`timings` is the file of each test's recorded duration,
+in the format `bun test --timings` reads
+and `bun test --update-timings` writes:
+
+```json
+{ "version": 1, "files": { "tests/a.test.ts": 1234, "tests/b.test.ts": 87 } }
+```
+
+Each key is a test's repository path; each value is milliseconds.
+A Bun suite run from the repository root can pass the same file to
+`--timings` and refresh it with `--update-timings`.
+A test with no entry counts as the median of the suite's recorded ones.
+A missing file is a cold start: every test counts the same,
+so a count splits by file count, and a target takes `max` shards
+until a run records durations.
+A file in any other shape counts as missing:
+`plan` and `run` print a warning on stderr that names the file
+and what's wrong, and go on, splitting by file count.
+
+The default path is `.bivium/timings/<name>.json`:
+`.bivium/` holds the cache too when there's no `node_modules`,
+and the plan job reads it before any install.
+A change to a suite's timings file selects nothing,
+so a CI step can restore it before planning.
+`bivium run` reads it whether or not the suite has `shards`,
+to pass the files longest first.
+[CI](ci.md#shards) has the workflow.
+
+bivium doesn't write the file.
+`bun test --update-timings` does; for Vitest, Jest or Playwright,
+a step that turns the runner's report into this shape does.
+A test file is split whole: its [cases](#cases) all run in the shard
+that has it.
 
 ## What the graph reads
 

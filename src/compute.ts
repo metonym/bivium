@@ -36,6 +36,7 @@ import {
 } from "./resolve.ts";
 import { extract, type Extraction, formatOf, SCANNED } from "./scan.ts";
 import { type SettingChange, settingChanges } from "./settings.ts";
+import { shardPlan } from "./shards.ts";
 import { readTsconfigs, type TsConfigs } from "./tsconfig.ts";
 import type { Config, GraphView, PlanOptions, PlanResult } from "./types.ts";
 
@@ -545,6 +546,7 @@ export async function plan(options: PlanOptions = {}): Promise<PlanResult> {
     ...(options.cache !== undefined && { cache: options.cache }),
     mergeBase: true,
   });
+  const { shards, timings } = await shardPlan(root, config, computed.plan);
   return {
     suites: computed.plan.suites,
     cases: computed.plan.cases,
@@ -559,5 +561,7 @@ export async function plan(options: PlanOptions = {}): Promise<PlanResult> {
       name: narrower.name,
       result,
     })),
+    shards,
+    timings,
   };
 }

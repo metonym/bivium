@@ -244,6 +244,34 @@ Other lockfiles (`yarn.lock`, `bun.lockb`, `npm-shrinkwrap.json`) are
 files like any other.
 Outside the roots, a change to one runs everything.
 
+## Shards
+
+A suite with [`shards`](config.md#shards-and-timings) has its selection
+split by the durations in its timings file.
+Splitting files across shards so the slowest finishes first is makespan
+scheduling on identical machines, and finding the best split is NP-hard.
+bivium uses LPT, longest processing time first:
+it sorts the files longest first, with ties by path,
+and puts each on the shard with the least time so far,
+the lowest-numbered of equals.
+Graham proved in 1969 that the slowest shard then takes at most 4/3 −
+1/(3m) of the best possible time on m shards: 1.17 times at 2 shards,
+1.22 at 3, and closer to even when no one file is long next to
+the total.
+MULTIFIT and approximation schemes beat that bound by a few percent,
+less than recorded durations vary between runs, so LPT's simple,
+stable split wins.
+A shared queue that every shard pulls from (work stealing) adapts to
+that variance, but needs a service to coordinate it,
+while a CI matrix fixes each job's input when the workflow starts.
+
+A file with no recorded duration counts as the median of the suite's
+recorded ones, and as 1 ms when there are none,
+so the same input always gives the same shards.
+With a target, the count is the fewest shards whose LPT split keeps the
+slowest within it; no fewer than the total over the target can,
+so the search starts there.
+
 ## Not supported
 
 What bivium leaves to other tools, and what to use instead:
@@ -255,6 +283,8 @@ What bivium leaves to other tools, and what to use instead:
 | scan CSS | `edges` from a stylesheet to its sources, or a [narrower](api.md#narrowers) |
 | parse `yarn.lock` or `bun.lockb` | they're files like any other, so a change to one doesn't seed packages |
 | select below the file | a test file is selected whole, every case in it |
+| record durations | `bun test --update-timings` writes the [timings file](config.md#shards-and-timings); for another runner, a step that turns its report (junit, Playwright's JSON) into that shape |
+| split one test's cases across shards | a test file runs whole in one shard, every case it selects with it |
 | follow an import it can't read | the file counts as depending on every change, so its tests always run |
 | see code read its own source at run time (`fn.toString()`, a stack trace's line numbers) | name the file in the test's `@reads`, so an edit to its comments selects the test |
 | build or cache outputs | Nx, Turborepo, or Bazel, which skip whole projects |

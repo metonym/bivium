@@ -12,15 +12,15 @@ jobs:
       unit: ${{ steps.plan.outputs.unit-tests }}
       e2e: ${{ steps.plan.outputs.e2e-tests }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # History back to the merge base; see "The checkout" below.
           fetch-depth: 0
           filter: blob:none
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       - id: merge-base
         run: echo "sha=$(git merge-base origin/main HEAD)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .bivium/cache
           key: bivium-${{ steps.merge-base.outputs.sha }}
@@ -68,6 +68,7 @@ under `outputs`: `e2e-cases: ${{ steps.plan.outputs.e2e-cases }}`.
 
 Three decisions shape the workflow: the checkout, the cache,
 and the cost of a plan.
+A suite too slow for one job can also run in [shards](#shards).
 
 ## The checkout
 
@@ -144,6 +145,117 @@ The plan job runs before any install, so its cache is `.bivium/cache`.
 bivium writes a `.gitignore` there, so the cache never shows up as
 a change.
 
+## Shards
+
+A suite with [`shards`](config.md#shards-and-timings) gets its selection
+split by recorded durations, one shard per job.
+The plan job restores the timings file before it plans,
+and a matrix job runs one shard each:
+
+```yaml
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      unit-matrix: ${{ steps.plan.outputs.unit-matrix }}
+      unit-shards: ${{ steps.plan.outputs.unit-shards }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .bivium/timings
+          key: bivium-timings-${{ github.run_id }}
+          restore-keys: bivium-timings-
+      - id: plan
+        # A push to master plans its own changes, so it runs, and records,
+        # the tests they reach.
+        run: bunx --bun bivium plan "$BASE" --github
+        env:
+          BASE: ${{ github.event_name == 'push' && github.event.before || 'origin/master' }}
+  unit:
+    needs: plan
+    if: needs.plan.outputs.unit-shards != '0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.unit-matrix) }}
+    name: unit (shard ${{ matrix.shard }})
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - run: bun ci
+      # This shard's durations alone, in a file of its own.
+      - run: bun test --parallel --timings="$RUNNER_TEMP/timings.json" --update-timings ${{ matrix.files }}
+      - if: github.ref == 'refs/heads/master'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: timings-unit-${{ matrix.shard }}
+          path: ${{ runner.temp }}/timings.json
+  timings:
+    needs: unit
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # The cache and artifacts take the runner's own token, not this one.
+    permissions: {}
+    steps:
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .bivium/timings
+          key: bivium-timings-${{ github.run_id }}
+          restore-keys: bivium-timings-
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: timings-unit-*
+          path: shards
+      # Each shard's durations over the last ones, so a test this run
+      # didn't select keeps its entry.
+      - run: |
+          file=.bivium/timings/unit.json
+          mkdir -p .bivium/timings
+          [ -f "$file" ] || echo '{"version":1,"files":{}}' > "$file"
+          jq -s '{version: 1, files: (map(.files) | add)}' "$file" shards/*/timings.json > merged.json
+          mv merged.json "$file"
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .bivium/timings
+          key: bivium-timings-${{ github.run_id }}
+```
+
+Each action is pinned to a release's commit, with the version beside it:
+a tag can be moved, a commit can't.
+The `unit` job skips when `unit-shards` is `0`:
+GitHub Actions fails a job whose matrix has no entries,
+and a job-level `if` skips it before the matrix is read.
+Each shard's `files` are explicit, even on a full run,
+so the same job runs any runner:
+`npx playwright test ${{ matrix.files }}` balances Playwright the
+same way.
+The files come longest first, so `bun test --parallel` starts the
+slowest first within the shard too.
+
+A cache entry can't be overwritten, so each run saves under its own key,
+and `restore-keys` picks the newest.
+A pull request restores what the default branch saved,
+and only the default branch saves, so a branch's runs can't skew the
+durations another branch splits by.
+
+Without a timings file, a count splits by file count,
+and a target takes `max` shards.
+Each run on the default branch records the tests it ran,
+and later plans balance by them.
+
 ## What a plan costs
 
 Measured on an Apple M-series laptop under load
@@ -165,7 +277,8 @@ and 124 MB on Node.
 ## Related
 
 - [CLI](cli.md): `plan --github` and the other commands
-- [Config](config.md): a suite's `output`, and `cache`
+- [Config](config.md): a suite's `output`, `shards` and `timings`,
+  and `cache`
 - [How it works](how-it-works.md): what a plan reads
 - [Not supported](how-it-works.md#not-supported): what bivium leaves to
   other tools

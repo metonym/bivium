@@ -16,6 +16,9 @@ export type {
   PlanOptions,
   PlanResult,
   Selection,
+  Shard,
+  ShardTarget,
+  ShardTimings,
   SuiteConfig,
   Tree,
 } from "./types.ts";

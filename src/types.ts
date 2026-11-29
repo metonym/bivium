@@ -68,6 +68,30 @@ export interface SuiteConfig {
    * to. Default: `<name>-tests`.
    */
   output?: string;
+  /**
+   * The suite's recorded test durations, in the format of `bun test
+   * --timings`: `{ "version": 1, "files": { "<path>": <ms> } }`, keyed by
+   * repository path. Shards balance by them, and `bivium run` passes the
+   * files longest first. A missing file, or one that doesn't parse (with a
+   * warning), counts every test the same. A change to it selects nothing.
+   * Default: `.bivium/timings/<name>.json`.
+   */
+  timings?: string;
+  /**
+   * Splits the selection into shards for a CI matrix, balanced by
+   * `timings`: a count, or the fewest shards whose slowest one is
+   * estimated at most `targetMs`, up to `max`. Never more shards than
+   * selected files. Default: no shards.
+   */
+  shards?: number | ShardTarget;
+}
+
+/** How many shards: the fewest that keep each within `targetMs`. */
+export interface ShardTarget {
+  /** The longest a shard may take, by `timings`. */
+  targetMs: number;
+  /** The most shards to split into, up to 256. */
+  max: number;
 }
 
 /** A `bivium.config.ts`. `Suite` is the union of the suite names. */
@@ -187,6 +211,33 @@ export interface Config<Suite extends string = string> {
 export type Selection =
   { mode: "all" } | { mode: "none" } | { mode: "some"; files: string[] };
 
+/** One shard of a suite's selection, its files longest first. */
+export interface Shard {
+  /** Its number, from 1. */
+  shard: number;
+  files: string[];
+  /** The sum of its files' recorded durations, the median for the rest. */
+  estimatedMs: number;
+}
+
+/** What a suite's shards were balanced by. */
+export interface ShardTimings {
+  /** The suite's `timings` file, repository-relative. */
+  file: string;
+  /** How many of the files split have a recorded duration. */
+  timed: number;
+  /**
+   * What a file with no recorded duration counts as: the median of the
+   * suite's recorded ones, or 1 when it has none.
+   */
+  medianMs: number;
+  /**
+   * What's wrong with a timings file that doesn't parse, which is then
+   * read as empty, so the split is by count.
+   */
+  problem?: string;
+}
+
 /** Why some suites run in full, for a program to act on. */
 export interface FullRunCause<Suite extends string = string> {
   /**
@@ -264,6 +315,14 @@ export interface PlanResult<Suite extends string = string> {
   changed: string[];
   /** What each narrower that ran returned. */
   narrowed: { name: string; result: NarrowResult }[];
+  /**
+   * Each suite with `shards` → its selection split into shards, balanced
+   * by its `timings`; a selection of all lists every test, and none
+   * gives no shards.
+   */
+  shards: Partial<Record<Suite, Shard[]>>;
+  /** Each suite with `shards` → what its shards were balanced by. */
+  timings: Partial<Record<Suite, ShardTimings>>;
 }
 
 /** A tree a narrower reads files from. */

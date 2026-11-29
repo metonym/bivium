@@ -42,6 +42,8 @@ except `schemaVersion` and `config`:
 | `base`, `mergeBase` | the base ref, and the merge base the working tree is compared with |
 | `changed` | the files changed since the merge base, untracked ones included |
 | `narrowed` | what each narrower that ran returned, as `{ name, result }` |
+| `shards` | per suite with [`shards`](config.md#shards-and-timings), its selection split: `Shard[]`, each `{ shard, files, estimatedMs }` |
+| `timings` | per suite with `shards`, what balanced them: `{ file, timed, medianMs, problem? }` |
 
 On failure, `plan()` throws a `BiviumError`,
 whose `code` and `kind` are the CLI's

@@ -25,6 +25,8 @@ export interface Plan {
   reasons: string[];
   causes: FullRunCause[];
   totals: Record<string, number>;
+  // Every test of each suite, which a sharded full run splits.
+  tests: Record<string, string[]>;
   full: string[];
   // What a lockfile or `package.json` change seeded or left out, a line per
   // changed package.
@@ -468,6 +470,7 @@ export function planTests(
         tests.get(suite.name)?.length ?? 0,
       ]),
     ),
+    tests: Object.fromEntries(tests),
     full: [...full],
     packages: bumped.notes,
     settings: settingNotes,

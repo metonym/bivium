@@ -17,6 +17,7 @@ import type {
   NarrowContext,
   Narrower,
   NarrowResult,
+  ShardTarget,
   SuiteConfig,
 } from "./types.ts";
 
@@ -48,6 +49,9 @@ export interface ResolvedSuite {
   output: string;
   // Whether a type-only edge can select its tests.
   types: boolean;
+  // Repository-relative, as changed files are.
+  timings: string;
+  shards?: number | ShardTarget;
 }
 
 export interface ResolvedNarrower {
@@ -171,6 +175,13 @@ function optional<K extends string, V>(
   return out;
 }
 
+// One file per suite, beside the cache's `.bivium/cache`, outside
+// `node_modules`: the plan job reads it before any install, and an install
+// would not wipe it.
+function timingsOf(suite: string): string {
+  return `.bivium/timings/${suite}.json`;
+}
+
 export function resolveConfig(config: Config): ResolvedConfig {
   const names = Object.keys(config.suites);
   if (names.length === 0) throw new Error("bivium config: no suites");
@@ -192,8 +203,15 @@ export function resolveConfig(config: Config): ResolvedConfig {
       isNonInput: matcher(suite.nonInputs),
       output: suite.output ?? `${name}-tests`,
       types: suite.types ?? true,
+      timings: normalizeRoot(suite.timings ?? timingsOf(name)),
+      ...optional("shards", suite.shards),
     }),
   );
+  // A timings file records how long tests took, which no test observes,
+  // and CI restores it untracked before planning: a change to it is
+  // ignored, or it would run every suite.
+  const timings = new Set(suites.map((suite) => suite.timings));
+  const ignored = matcher(config.ignore);
   const narrowers = (config.narrowers ?? []).map(
     (narrower): ResolvedNarrower => {
       const unknown = narrower.suites?.find((name) => !names.includes(name));
@@ -215,7 +233,7 @@ export function resolveConfig(config: Config): ResolvedConfig {
     suites,
     narrowers,
     roots: list(config.roots, ["."]).map(normalizeRoot),
-    isIgnored: matcher(config.ignore),
+    isIgnored: (path) => timings.has(path) || ignored(path),
     // `{ "@/": "src/" }` means `@/x` → `src/x`, as Vite reads it.
     alias: Object.entries(config.alias ?? {})
       .map(([key, path]): [string, string] => [
@@ -307,7 +325,10 @@ const SUITE_KEYS = new Set([
   "nonInputs",
   "output",
   "types",
+  "timings",
+  "shards",
 ]);
+const SHARD_KEYS = new Set(["targetMs", "max"]);
 const NARROWER_KEYS = new Set(["name", "match", "opaque", "suites", "narrow"]);
 const DEAD_GLOB_KEYS = new Set(["file", "glob", "reason"]);
 const KNOWN_UNKNOWN_KEYS = new Set(["file", "reason"]);
@@ -348,6 +369,8 @@ function unknownKeys(value: Record<string, unknown>): string[] {
   if (isRecord(value.suites)) {
     for (const [name, suite] of Object.entries(value.suites)) {
       visit(suite, SUITE_KEYS, `suites.${name}.`);
+      if (isRecord(suite))
+        visit(suite.shards, SHARD_KEYS, `suites.${name}.shards.`);
     }
   }
   const lists = [
@@ -393,7 +416,50 @@ function checkSuite(name: string, value: unknown): SuiteConfig {
       field(value, "output", isString, at, "an output name"),
     ),
     ...optional("types", field(value, "types", isBoolean, at, "a boolean")),
+    ...optional("timings", field(value, "timings", isString, at, "a path")),
+    ...optional("shards", shardsOf(value.shards, at)),
   };
+}
+
+// compat: GitHub Actions runs at most 256 jobs from one matrix.
+const MAX_SHARDS = 256;
+
+function isShardCount(value: unknown): value is number {
+  return (
+    Number.isInteger(value) && Number(value) >= 1 && Number(value) <= MAX_SHARDS
+  );
+}
+
+// A count, or a target and a cap; a target nothing can meet, or a cap of
+// none, would plan a matrix of no jobs.
+function shardsOf(
+  value: unknown,
+  at: string,
+): number | ShardTarget | undefined {
+  if (value === undefined || isShardCount(value)) return value;
+  const expected = `a whole number from 1 to ${MAX_SHARDS}, or { targetMs, max }`;
+  if (!isRecord(value)) {
+    throw new Error(`bivium config: ${at}shards must be ${expected}`);
+  }
+  const { targetMs, max } = value;
+  if (targetMs === undefined || max === undefined) {
+    throw new Error(`bivium config: ${at}shards needs a targetMs and a max`);
+  }
+  if (
+    typeof targetMs !== "number" ||
+    !Number.isFinite(targetMs) ||
+    targetMs <= 0
+  ) {
+    throw new Error(
+      `bivium config: ${at}shards.targetMs must be a duration in milliseconds above 0`,
+    );
+  }
+  if (!isShardCount(max)) {
+    throw new Error(
+      `bivium config: ${at}shards.max must be a whole number from 1 to ${MAX_SHARDS}`,
+    );
+  }
+  return { targetMs, max };
 }
 
 const WILDCARD = /[*?{}[\]]/;
