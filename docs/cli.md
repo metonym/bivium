@@ -75,6 +75,9 @@ Options:
 - `--github` also writes each suite's selection to `$GITHUB_OUTPUT` as
   `<output>=all`, `none`, or the files separated by spaces.
   `<output>` is the suite's `output`, `<name>-tests` by default.
+  When a selected test needs only some of its [cases](config.md#cases),
+  it writes `<name>-cases` too: the case list `run` would pass,
+  separated by spaces.
 
 | Field | Holds |
 | --- | --- |
@@ -82,6 +85,7 @@ Options:
 | `config` | the config file |
 | `changed` | the files changed since the merge base |
 | `suites` | each suite's selection: `{ mode: "all" }`, `{ mode: "none" }`, or `{ mode: "some", files }` |
+| `cases` | per suite, each selected test that needs only some of its [cases](config.md#cases) → those cases; a test not listed runs every case |
 | `totals` | how many test files each suite has |
 | `reasons` | why a suite runs in full, as sentences |
 | `causes` | the same reasons as data, each a `FullRunCause`: `{ kind, suites, file?, package?, narrower?, message }` |
@@ -109,6 +113,14 @@ so a runner that would run every suite's tests runs only this one's;
 `runAll` in the config replaces the command for that case.
 When no test is selected, `run` skips the command and exits 0.
 Otherwise it exits with the command's status.
+
+When a selected test needs only some of its [cases](config.md#cases),
+`run` writes the case list to a temporary file,
+one repository path per line, and names it in the command's
+`BIVIUM_CASES` variable.
+The list holds every case each selected test needs,
+so a test runs the cases it finds there.
+Without `BIVIUM_CASES`, every case runs, as in a full run.
 
 On a terminal, it opens as `plan` does, names the suites it didn't run,
 echoes the command, then closes with the result:

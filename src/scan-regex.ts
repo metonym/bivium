@@ -64,6 +64,7 @@ export function extractRegex(source: string, html: boolean): Scan {
     globs: [],
     gotos: [],
     dependsOn: [],
+    dependsOnEach: [],
     reads: [],
     lists: [],
     unknown: [],
@@ -121,11 +122,13 @@ export function extractRegex(source: string, html: boolean): Scan {
     }
   }
 
-  result.dependsOn = [
-    ...(source.includes("@depends-on") ? source.matchAll(DEPENDS_ON) : []),
-  ].flatMap((match) =>
-    captured(match, 1).split(LIST_SEPARATOR).filter(Boolean),
-  );
+  for (const match of source.includes("@depends-on")
+    ? source.matchAll(DEPENDS_ON)
+    : []) {
+    const globs = captured(match, 2).split(LIST_SEPARATOR).filter(Boolean);
+    result.dependsOn.push(...globs);
+    if (match[1] !== undefined) result.dependsOnEach.push(...globs);
+  }
   result.reads = [
     ...(source.includes("@reads") ? source.matchAll(READS) : []),
   ].flatMap((match) =>

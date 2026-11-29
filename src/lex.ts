@@ -35,6 +35,7 @@ export interface Lexed {
   // Raw first arguments of `.goto(…)` calls.
   gotos: string[];
   dependsOn: string[];
+  dependsOnEach: string[];
   reads: string[];
   lists: string[];
   // A `@glob-registry` annotation: the file's globs add no edges.
@@ -58,6 +59,7 @@ export function createLexed(): Lexed {
     globs: [],
     gotos: [],
     dependsOn: [],
+    dependsOnEach: [],
     reads: [],
     lists: [],
     registry: false,
@@ -776,9 +778,9 @@ function annotations(start: number, stop: number) {
   // Code before the comment on its first line: that line doesn't count.
   const text = (BLANK.test(prefix) ? prefix : "x") + src.slice(start, stop);
   for (const match of text.matchAll(DEPENDS_ON)) {
-    out.dependsOn.push(
-      ...captured(match, 1).split(LIST_SEPARATOR).filter(Boolean),
-    );
+    const globs = captured(match, 2).split(LIST_SEPARATOR).filter(Boolean);
+    out.dependsOn.push(...globs);
+    if (match[1] !== undefined) out.dependsOnEach.push(...globs);
   }
   for (const match of text.matchAll(READS)) {
     out.reads.push(...captured(match, 1).split(LIST_SEPARATOR).filter(Boolean));

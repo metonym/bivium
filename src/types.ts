@@ -236,6 +236,12 @@ export interface PlanOptions<Suite extends string = string> {
 export interface PlanResult<Suite extends string = string> {
   /** Each suite's tests: `all`, `none`, or the files that can be affected. */
   suites: Record<Suite, Selection>;
+  /**
+   * Per suite, each selected test that needs only some of its
+   * `@depends-on-each` cases → those cases: the matches a change reaches. A
+   * test not listed runs every case, and a full run lists none.
+   */
+  cases: Record<Suite, Record<string, string[]>>;
   /** Why a suite runs in full. */
   reasons: string[];
   /** The same, as data: one per reason, in order. */

@@ -2,7 +2,14 @@
 // module once a command has parsed, so --help, --version and a usage error
 // load none of it; each command imports what only it needs when it runs.
 import { spawn } from "node:child_process";
-import { appendFileSync, realpathSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import {
   basename,
   dirname,
@@ -16,7 +23,7 @@ import {
 import { type Args, json, type Out, usageError } from "./args.ts";
 import { type Computed, computePlan, prepare } from "./compute.ts";
 import type { ResolvedConfig } from "./config.ts";
-import { githubOutputPath, nowMs } from "./env.ts";
+import { environment, githubOutputPath, nowMs } from "./env.ts";
 import { BiviumError, didYouMean } from "./errors.ts";
 import { duration } from "./human.ts";
 import { formatSelection } from "./plan.ts";
@@ -40,6 +47,7 @@ import {
 import type { FullRunCause, Selection } from "./types.ts";
 
 const WHITESPACE = /\s+/;
+const CASES_VARIABLE = "BIVIUM_CASES";
 
 // The files go where `{files}` is, else at the end. The command splits on
 // whitespace only: quotes don't group words.
@@ -83,10 +91,25 @@ async function logContext(
   console.log(`Against ${base} (merge base ${mergeBase}): ${changed}${file}`);
 }
 
-function logPlan({ plan, narrowed }: Computed) {
+// A line per test that runs only some of its `@depends-on-each` cases, for
+// every suite or for one.
+function caseNotes({ plan }: Computed, only?: string): string[] {
+  return Object.entries(plan.cases).flatMap(([name, tests]) =>
+    only === undefined || name === only
+      ? Object.entries(tests).map(
+          ([test, cases]) =>
+            `${test} runs ${cases.length} of ${plural(plan.caseTotals.get(test) ?? cases.length, "case")}: ${cases.join(" ")}`,
+        )
+      : [],
+  );
+}
+
+function logPlan(computed: Computed) {
+  const { plan, narrowed } = computed;
   for (const reason of plan.reasons) console.log(`Full run: ${reason}`);
   for (const line of plan.packages) console.log(line);
   for (const line of plan.settings) console.log(line);
+  for (const line of caseNotes(computed)) console.log(line);
   for (const { narrower, result } of narrowed) {
     if ("note" in result && result.note) {
       console.log(`${narrower.name}: ${result.note}`);
@@ -215,6 +238,7 @@ async function showPlan(
       .map((cause) => `full run: ${cause.message}`),
     ...plan.packages,
     ...plan.settings,
+    ...caseNotes(computed),
     ...narrowed.flatMap(({ narrower, result }) =>
       "note" in result && result.note
         ? [`${narrower.name}: ${result.note}`]
@@ -262,7 +286,8 @@ function writeOutputs(
         `bivium: plan: no selection for suite "${suite.name}".`,
       );
     }
-    return `${suite.output}=${formatSelection(selection)}\n`;
+    const cases = plan.caseLists.get(suite.name);
+    return `${suite.output}=${formatSelection(selection)}\n${cases ? `${suite.name}-cases=${cases.join(" ")}\n` : ""}`;
   });
   appendFileSync(output, lines.join(""));
 }
@@ -500,7 +525,8 @@ export async function runCommand(
 
   if (command === "plan") {
     if (flags.has("--json")) {
-      const { suites, reasons, causes, totals, packages } = computed.plan;
+      const { suites, cases, reasons, causes, totals, packages } =
+        computed.plan;
       const narrowed = computed.narrowed.map((ran) => ({
         name: ran.narrower.name,
         result: ran.result,
@@ -512,6 +538,7 @@ export async function runCommand(
           config: config.file,
           changed: computed.changed,
           suites,
+          cases,
           reasons,
           causes,
           totals,
@@ -574,7 +601,20 @@ export async function runCommand(
       `${out.paint.dim(shownCommand([program, ...args], bare, files))}\n`,
     );
   }
-  return await runSuite(program, args, root, suite.name, out, human);
+  const cases = computed.plan.caseLists.get(suite.name);
+  if (cases === undefined) {
+    return await runSuite(program, args, root, suite.name, out, human);
+  }
+  // An absolute path, since a worker may start in another directory.
+  const dir = mkdtempSync(join(tmpdir(), "bivium-cases-"));
+  try {
+    const file = join(dir, "cases.txt");
+    writeFileSync(file, `${cases.join("\n")}\n`);
+    const env = { ...environment(), [CASES_VARIABLE]: file };
+    return await runSuite(program, args, root, suite.name, out, human, env);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 type Ended = {
@@ -602,11 +642,16 @@ async function runSuite(
   name: string,
   out: Out,
   human: boolean,
+  env?: Readonly<Record<string, string | undefined>>,
 ): Promise<number> {
   const { EXIT_INTERRUPTED, exitCodeOf, handleInterrupt } =
     await import("./live.ts");
   const started = nowMs();
-  const child = spawn(program, args, { cwd: root, stdio: "inherit" });
+  const child = spawn(program, args, {
+    cwd: root,
+    stdio: "inherit",
+    ...(env && { env }),
+  });
   const ended = new Promise<Ended>((resolve) => {
     // A program that doesn't exist fails to spawn, with no exit.
     child.once("error", (error) =>
@@ -740,7 +785,13 @@ async function showRun(
     `since ${base} (merge base ${mergeBase})`,
     ...(config.file ? [`config ${config.file}`] : []),
   ].join(SEPARATOR);
-  const lines = [verdict, paint.dim(context)];
+  const lines = [
+    verdict,
+    paint.dim(context),
+    ...caseNotes(computed, name).map((note) =>
+      paint.dim(truncateWords(note, MEASURE)),
+    ),
+  ];
   if (others.length > 0) {
     lines.push(
       paint.dim(

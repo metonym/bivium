@@ -33,6 +33,9 @@ export interface FileDeps {
   // Globs of files whose names it lists (`@lists`): only adding or deleting
   // one counts.
   lists?: RegExp[];
+  // The `patterns` an `@depends-on-each` spells, for a plan to pass the
+  // test the matches a change reaches. The walk follows them as patterns.
+  cases?: RegExp[];
   // Why this file's dependencies can't be known; non-empty = everything.
   unknown: string[];
   // For a barrel whose names bind precisely: name → files it exports.
@@ -323,6 +326,9 @@ export function graphFrom(
 
     for (const glob of found.dependsOn) {
       addPattern(deps, globToRegExp(glob), "depends-on");
+    }
+    if (found.dependsOnEach.length > 0) {
+      deps.cases = found.dependsOnEach.map(globToRegExp);
     }
     for (const glob of found.reads) deps.reads.push(globToRegExp(glob));
     if (found.lists.length > 0) deps.lists = found.lists.map(globToRegExp);

@@ -50,8 +50,8 @@ function isHeader(value: unknown): value is Header {
   );
 }
 // `[key, imports, globs, gotos, dependsOn, reads, unknown, fallback,
-// barrel, types, lists]`, where `types` lists the indexes of the
-// type-only imports.
+// barrel, types, lists, dependsOnEach]`, where `types` lists the indexes
+// of the type-only imports.
 type Row = unknown[];
 
 type CacheOption = boolean | string | undefined;
@@ -248,6 +248,7 @@ function encode(key: string, e: Extraction, table: Strings): Row {
     barrel ?? 0,
     typeIndexes(e.imports),
     table.ids(e.lists),
+    table.ids(e.dependsOnEach),
   ];
 }
 
@@ -283,6 +284,7 @@ function decode(row: Row, strings: unknown[]): Extraction {
     globs: list(row[2]),
     gotos: list(row[3]),
     dependsOn: list(row[4]),
+    dependsOnEach: list(row[11]),
     reads: list(row[5]),
     lists: list(row[10]),
     unknown: list(row[6]),

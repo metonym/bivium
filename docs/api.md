@@ -34,6 +34,7 @@ except `schemaVersion` and `config`:
 | Field | Holds |
 | --- | --- |
 | `suites` | each suite's selection: `{ mode: "all" }`, `{ mode: "none" }`, or `{ mode: "some", files }` |
+| `cases` | per suite, each selected test that needs only some of its [`@depends-on-each`](config.md#cases) cases → those cases |
 | `totals` | how many test files each suite has |
 | `reasons` | why a suite runs in full, as sentences |
 | `causes` | the same reasons as data, one `FullRunCause` each, in order |

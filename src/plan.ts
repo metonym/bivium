@@ -13,6 +13,7 @@ import {
 } from "./graph.ts";
 import { type PackageDiff, packageSeeds } from "./lockfile.ts";
 import type { SettingChange } from "./settings.ts";
+import { sorted } from "./sorted.ts";
 import type { FullRunCause, NarrowResult, Selection } from "./types.ts";
 
 export interface Plan {
@@ -37,6 +38,13 @@ export interface Plan {
   // `pkg:` seed → the package change it stands for.
   packageCauses: Map<string, string>;
   narrowings: Map<string, Narrowing[]>;
+  // Per suite, each selected test that runs only some of its
+  // `@depends-on-each` cases → those cases, and how many it has.
+  cases: Record<string, Record<string, string[]>>;
+  caseTotals: Map<string, number>;
+  // Per suite, when one of its tests runs only some cases: every case its
+  // selected tests run, the list `run` hands the command.
+  caseLists: Map<string, string[]>;
 }
 
 export interface Narrowed {
@@ -227,6 +235,56 @@ export function orphanOf(
   return { typed };
 }
 
+interface Cases {
+  some: Record<string, string[]>;
+  totals: Map<string, number>;
+  list?: string[];
+}
+
+// A test that declares `@depends-on-each` runs only the cases a change
+// reaches when nothing else of it does: not its own file, an unknown, or a
+// dependency it has other than through a case. The walk that asks treats
+// its cases as walls, and seeds every unknown node, since the plan's walk
+// puts those on any change. A test missing from `some` runs every case.
+// The list is per suite, and two tests may share a case, so it holds every
+// case of a test that runs them all: a list too long, never too short.
+function selectCases(
+  graph: Graph,
+  nodes: readonly string[],
+  selected: readonly string[],
+  reached: ReadonlySet<string>,
+  reachedOtherwise: (test: string, cases: ReadonlySet<string>) => boolean,
+): Cases {
+  const some: Record<string, string[]> = {};
+  const totals = new Map<string, number>();
+  const listed = new Set<string>();
+  for (const test of selected) {
+    const deps = graph.get(test);
+    const patterns = deps?.cases;
+    if (!deps || !patterns) continue;
+    const all = nodes.filter(
+      (node) =>
+        node !== test &&
+        !node.startsWith("pkg:") &&
+        !node.includes("#") &&
+        patterns.some((re) => re.test(node)),
+    );
+    if (all.length === 0) continue;
+    const hits =
+      deps.unknown.length === 0 && !reachedOtherwise(test, new Set(all))
+        ? all.filter((node) => reached.has(node))
+        : all;
+    if (hits.length > 0 && hits.length < all.length) {
+      some[test] = hits;
+      totals.set(test, all.length);
+    }
+    for (const node of hits.length > 0 ? hits : all) listed.add(node);
+  }
+  return Object.keys(some).length > 0
+    ? { some, totals, list: sorted(listed) }
+    : { some, totals };
+}
+
 // `graph` must be the head revision's: a changed file it lacks counts
 // as deleted.
 export function planTests(
@@ -318,25 +376,57 @@ export function planTests(
 
   const full = new Set(causes.flatMap((cause) => cause.suites));
   const suites: Record<string, Selection> = {};
+  const cases: Record<string, Record<string, string[]>> = {};
+  const caseTotals = new Map<string, number>();
+  const caseLists = new Map<string, string[]>();
+  let unknown: string[] | undefined;
   for (const suite of config.suites) {
+    cases[suite.name] = {};
     if (full.has(suite.name)) {
       suites[suite.name] = { mode: "all" };
       continue;
     }
     const coarse = affected(suite.types);
     const narrowing = narrowings.get(suite.name);
-    suites[suite.name] = select(
-      narrowing
-        ? narrowedWalk(
-            graph,
-            seeds,
-            { quiet, layout, types: suite.types },
-            coarse,
-            narrowing,
-          )
-        : coarse,
-      tests.get(suite.name) ?? [],
+    const reached = narrowing
+      ? narrowedWalk(
+          graph,
+          seeds,
+          { quiet, layout, types: suite.types },
+          coarse,
+          narrowing,
+        )
+      : coarse;
+    const suiteTests = tests.get(suite.name) ?? [];
+    const selection = select(reached, suiteTests);
+    suites[suite.name] = selection;
+    if (selection.mode === "none") continue;
+    const chosen = selectCases(
+      graph,
+      nodes,
+      selection.mode === "some" ? selection.files : suiteTests,
+      reached,
+      (test, walls) => {
+        unknown ??= nodes.filter(
+          (node) => (graph.get(node)?.unknown.length ?? 0) > 0,
+        );
+        return reaches(
+          graph,
+          [...seeds, ...(seeds.length > 0 ? unknown : [])],
+          (node) => node === test,
+          {
+            quiet,
+            layout,
+            types: suite.types,
+            includeUnknown: false,
+            opaque: (node) => walls.has(node),
+          },
+        );
+      },
     );
+    cases[suite.name] = chosen.some;
+    for (const [test, total] of chosen.totals) caseTotals.set(test, total);
+    if (chosen.list) caseLists.set(suite.name, chosen.list);
   }
   return {
     suites,
@@ -357,5 +447,8 @@ export function planTests(
     layout,
     packageCauses: bumped.seeds,
     narrowings,
+    cases,
+    caseTotals,
+    caseLists,
   };
 }

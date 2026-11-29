@@ -323,6 +323,7 @@ const css = readFileSync("src/tokens.css", "utf-8");
 | Comment | Declares | A change that counts |
 |:---|:---|:---|
 | `// @depends-on <glob> [glob…]` | Inputs that aren't imports: files a script reads, a tool it spawns, pages a `goto()` opens | One to an input, or to what it depends on |
+| `// @depends-on-each <glob> [glob…]` | The same, where each input is a [case](#cases) of its own, such as a page a sweep test opens | The same; it runs only the cases it reaches |
 | `// @reads <glob> [glob…]` | Files read as text | A direct change to one, not to what it imports |
 | `// @lists <glob> [glob…]` | Files whose names it lists, not their contents | Adding, deleting or renaming one |
 | `// @glob-registry` | This file's `import.meta.glob` is a lookup table | None: it adds no edges |
@@ -341,6 +342,46 @@ and doesn't run its suite by the orphan rule either.
 
 `@glob-registry` is for an `import.meta.glob` used as a lookup table:
 whatever loads an entry names it itself.
+
+### Cases
+
+A sweep test makes one test case per input,
+such as a test that opens every fixture page.
+With `@depends-on`, a change that reaches one page runs every
+page's case.
+`@depends-on-each` declares the same inputs and says each is a case of
+its own, so a plan can pass the test the cases a change reaches:
+
+```ts
+// e2e/layout-sweep.test.ts
+// @depends-on-each e2e/fixtures/*.html
+import { readdirSync, readFileSync } from "node:fs";
+
+// The pages to run: the ones bivium lists, or every page without a list.
+const list = process.env.BIVIUM_CASES;
+const cases = list && new Set(readFileSync(list, "utf-8").split("\n"));
+const pages = readdirSync("e2e/fixtures")
+  .filter((file) => file.endsWith(".html"))
+  .filter((file) => !cases || cases.has(`e2e/fixtures/${file}`));
+
+for (const page of pages) {
+  test(page, async ({ page: tab }) => {
+    await tab.goto(`/${page}`);
+  });
+}
+```
+
+A test runs only some of its cases when a change reaches it through
+them alone.
+A change to the test itself, to another of its dependencies,
+or to a file it depends on through an unknown runs every case,
+and so does a full run.
+`plan --json` lists the cases each test needs under `cases`,
+`plan --github` writes them as `<suite>-cases`,
+and `bivium run` names a file of them in `BIVIUM_CASES`:
+one repository path per line.
+Two tests can share cases, so the list holds every case of a test that
+needs them all.
 
 ## Related
 

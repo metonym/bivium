@@ -17,6 +17,9 @@ export interface Scan {
   gotos: string[];
   // `@depends-on` globs: transitive.
   dependsOn: string[];
+  // The `dependsOn` globs an `@depends-on-each` spells: each match is a
+  // case of its own, so a plan can pass a test the cases a change reaches.
+  dependsOnEach: string[];
   // `@reads` globs: only a direct change to a match counts.
   reads: string[];
   // `@lists` globs: only adding or deleting a match counts.
@@ -40,8 +43,10 @@ export const URL_REF: RegExp = /^[a-z]+:|^\/\//;
 // Never split at a comma inside `{a,b}`: it belongs to the glob.
 export const LIST_SEPARATOR: RegExp = /[\s,]+(?![^{]*\})/;
 
+// invariant: group 1 is `-each` for `@depends-on-each`, and group 2 the
+// globs, as both extractors read them.
 export const DEPENDS_ON: RegExp =
-  /^\s*(?:\/\/|\/?\*+)\s*@depends-on\s+(.+?)\s*(?:\*\/)?\s*$/gm;
+  /^\s*(?:\/\/|\/?\*+)\s*@depends-on(-each)?\s+(.+?)\s*(?:\*\/)?\s*$/gm;
 
 export const READS: RegExp =
   /^\s*(?:\/\/|\/?\*+)\s*@reads\s+(.+?)\s*(?:\*\/)?\s*$/gm;

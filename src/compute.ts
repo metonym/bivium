@@ -489,6 +489,7 @@ export async function plan(options: PlanOptions = {}): Promise<PlanResult> {
   });
   return {
     suites: computed.plan.suites,
+    cases: computed.plan.cases,
     reasons: computed.plan.reasons,
     causes: computed.plan.causes,
     totals: computed.plan.totals,

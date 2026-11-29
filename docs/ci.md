@@ -45,6 +45,27 @@ The value is `all`, `none`, or the selected files, separated by spaces.
 The `unit` job skips on `none`, runs every test on `all`,
 and otherwise passes the files to Vitest.
 
+A suite whose selected tests need only some of their
+[cases](config.md#cases) also gets `<suite>-cases`: the case paths,
+separated by spaces.
+A job that runs the runner itself writes them to a file, one per line,
+and names it in `BIVIUM_CASES`; when the output is empty,
+it sets nothing, and every case runs:
+
+```yaml
+      - run: |
+          if [ -n "$CASES" ]; then
+            printf '%s\n' $CASES > "$RUNNER_TEMP/cases.txt"
+            export BIVIUM_CASES="$RUNNER_TEMP/cases.txt"
+          fi
+          bunx playwright test ${{ needs.plan.outputs.e2e != 'all' && needs.plan.outputs.e2e || '' }}
+        env:
+          CASES: ${{ needs.plan.outputs.e2e-cases }}
+```
+
+The `plan` job passes it on as it does the selections,
+under `outputs`: `e2e-cases: ${{ steps.plan.outputs.e2e-cases }}`.
+
 Three decisions shape the workflow: the checkout, the cache,
 and the cost of a plan.
 

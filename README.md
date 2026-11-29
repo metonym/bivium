@@ -109,7 +109,8 @@ result.suites.unit; // { mode: "some", files: [...] }; result.suites.e2e is a ty
 ## Docs
 
 - [Config](https://github.com/metonym/bivium/blob/master/docs/config.md):
-  every key, and the `@depends-on`, `@reads` and `@lists` comments
+  every key, and the `@depends-on`, `@depends-on-each`,
+  `@reads` and `@lists` comments
 - [Tuning a plan](https://github.com/metonym/bivium/blob/master/docs/tuning.md):
   when a change runs too much, and what `check` reports
 - [Recipes](https://github.com/metonym/bivium/blob/master/docs/recipes.md):
