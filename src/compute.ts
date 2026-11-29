@@ -8,6 +8,14 @@ import {
   resolveConfig,
   type ResolvedConfig,
 } from "./config.ts";
+import {
+  baseOf,
+  isEditable,
+  mayNarrow,
+  type ScriptEdit,
+  scriptEdit,
+  sealsOf,
+} from "./edits.ts";
 import { BiviumError } from "./errors.ts";
 import { defaultBase, readRevision, type Revision } from "./git.ts";
 import {
@@ -20,7 +28,12 @@ import {
 } from "./graph.ts";
 import { type PackageDiff, readPackageDiff } from "./lockfile.ts";
 import { classify, type Narrowed, type Plan, planTests } from "./plan.ts";
-import { type PackageJson, type Packages, toPackageJson } from "./resolve.ts";
+import {
+  createResolver,
+  type PackageJson,
+  type Packages,
+  toPackageJson,
+} from "./resolve.ts";
 import { extract, type Extraction, formatOf, SCANNED } from "./scan.ts";
 import { type SettingChange, settingChanges } from "./settings.ts";
 import { readTsconfigs, type TsConfigs } from "./tsconfig.ts";
@@ -311,6 +324,20 @@ export async function computePlan(
     readFile(join(root, "package.json"), "utf-8").catch(() => undefined),
     ExtractionCache.open(dir),
   ]);
+  // A changed script that wasn't added or deleted, and whose hunks only
+  // add lines or touch lines a comment could hold, may narrow what it
+  // seeds (`edits.ts`). Its base version comes from its hunks, so it needs
+  // no git call of its own; its text is read while the graph builds.
+  const editable = revision.changed.filter(
+    (file) =>
+      isEditable(file) &&
+      !revision.layout.has(file) &&
+      mayNarrow(file, revision.hunks.get(file)),
+  );
+  // A failed read narrows nothing, so its files stay whole changes.
+  const editPending = Promise.all(
+    editable.map((file) => readIfFile(join(root, file))),
+  ).catch(() => []);
   // A narrower that may run needs the merge base once the graph is built,
   // which would hold back the call's callback: ask for it now.
   if (
@@ -390,6 +417,35 @@ export async function computePlan(
   );
   const barrelNames = moved.flat();
 
+  const edits = new Map<string, ScriptEdit>();
+  const heads = await editPending;
+  for (const [i, file] of editable.entries()) {
+    const after = heads[i];
+    const hunks = revision.hunks.get(file);
+    const before =
+      after === undefined || !hunks ? undefined : baseOf(after, hunks);
+    const extraction = extractions.get(file);
+    // A file the lexer couldn't read is one the regex read for the graph.
+    if (before === undefined || after === undefined || !extraction) continue;
+    if (extraction.fallback !== undefined) continue;
+    // perf: a barrel's edit already narrows, by the names that moved, so
+    // it isn't read again: 1 ms a plan for the bench's 35 KB barrel.
+    if (extraction.barrel) continue;
+    const edit = scriptEdit(file, before, after);
+    if (edit.runtime || edit.types) edits.set(file, edit);
+  }
+  const seals =
+    edits.size === 0
+      ? undefined
+      : sealsOf(graph, edits, extractions, () =>
+          createResolver({
+            files: new Set(files),
+            config,
+            packages,
+            tsconfigs,
+          }),
+        );
+
   const narrowed = await runNarrowers(
     root,
     revision,
@@ -405,6 +461,8 @@ export async function computePlan(
     narrowed,
     packages: packageDiff,
     settings,
+    edits,
+    ...(seals && { seals }),
   });
   await saved;
   return {

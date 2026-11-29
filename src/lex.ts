@@ -51,6 +51,20 @@ export interface Lexed {
   // literal's are mostly data, an index's a key): `check` looks for paths
   // in them. No extraction needs them, so a plan leaves it unset.
   strings?: string[];
+  // When set, filled with where things are, so a caller can tell an edit to
+  // comments alone: no extraction needs them either.
+  spans?: Spans;
+}
+
+// A start and an end per range, since a range is all a caller needs.
+export interface Spans {
+  // Every comment in code.
+  comments: number[];
+  // Every range lexed as a script.
+  scripts: number[];
+  // Every template's static parts and every JSX element: the code where a
+  // line break is text.
+  literals: number[];
 }
 
 export function createLexed(): Lexed {
@@ -178,6 +192,7 @@ export function lexRange(
 ): void {
   dialect = language;
   end = stop;
+  out.spans?.scripts.push(start, stop);
   let i = start;
   if (src.charCodeAt(i) === 0xfeff) i++;
   // A hashbang line.
@@ -337,6 +352,7 @@ function template(start: number) {
 
 function templatePart(start: number, stack: number[]) {
   const e = template(start);
+  out.spans?.literals.push(start, e);
   if (out.strings && !stack.includes(M_BRACKET)) {
     out.strings.push(src.slice(start, templateOpen ? e - 2 : e - 1));
   }
@@ -681,7 +697,9 @@ function code(start: number, brace: boolean): number {
           dialect.jsx &&
           isJsxStart(i)
         ) {
+          const element = i;
           i = jsxElement(i);
+          out.spans?.literals.push(element, i);
           last = T_OPERAND;
         } else {
           last = T_PUNCT;
@@ -738,6 +756,7 @@ function numberEnd(start: number) {
 }
 
 function comment(start: number, stop: number, block: boolean) {
+  out.spans?.comments.push(start, stop);
   if (nextAt < start) nextAt = indexOrEnd("@", start);
   while (nextAt < stop) {
     if (

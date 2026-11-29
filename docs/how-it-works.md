@@ -90,6 +90,100 @@ CSS isn't scanned.
 A generated stylesheet reaches its inputs through `edges`,
 and a [narrower](api.md#narrowers) can do better.
 
+## Edits only some files can see
+
+A changed file seeds the walk whole: everything that imports it,
+directly or not, can observe the change.
+Two kinds of edit to a script are narrower,
+and bivium reads the file's version at the merge base to tell
+them apart.
+Anything else it can't prove harmless is a change to the whole file.
+
+```console
+$ bunx bivium plan
+2 of 40 tests run for 1 changed file
+since origin/main (merge base 1c0ffee) · config bivium.config.ts
+src/utils/keyboard-shortcut.js: only comments or line breaks changed
+…
+```
+
+### Comments only
+
+When a JavaScript or TypeScript file, or a `.svelte` file's `<script>`,
+is the same code as at the merge base, token for token,
+only a file that reads it as text can observe the edit:
+an `@reads` or `reads` entry, an import with a query (`?raw`),
+an `@depends-on` or `edges` glob, or an `import.meta.glob`.
+Its importers aren't selected.
+The same code means the comments, and the spaces and line breaks between
+tokens, are all that changed; a line break still counts
+where there was none, and a component's markup counts as it's written.
+
+A barrel, a module made only of re-exports, isn't read this way:
+its change already selects by the names that moved.
+
+This applies to a suite with `types: false`.
+For a suite that checks types, JSDoc is a type in JavaScript,
+so a comment is code.
+
+A comment a tool reads is code too.
+An edit to one, or a move, changes the whole file:
+
+- bivium's annotations: `@depends-on`, `@reads`,
+  `@lists`, `@glob-registry`;
+- bundler and minifier hints: `@vite-ignore`,
+  `webpack…` and `turbopack…` magic comments, `#__PURE__`,
+  `@__NO_SIDE_EFFECTS__` and any other `#__…__` or `@__…__`;
+- compiler pragmas: `@jsx`, `@jsxImportSource` and the rest of `@jsx…`,
+  `@ts-…` (`@ts-check`, `@ts-expect-error`), a `/// <reference …>` line,
+  `@flow`, `@noflow`, `@bun`, `@ngInject`;
+- test environments: `@vitest-environment`, `@jest-environment`;
+- coverage hints: `istanbul ignore`, `c8 ignore`, `v8 ignore`;
+- `svelte-ignore`;
+- comments a build keeps or reads: `@license`, `@preserve`, `/*!`,
+  `sourceMappingURL=`, `sourceURL=`.
+
+### Added exports only
+
+When a module's only change is new `export const`,
+`let` or `var` declarations whose values are literals,
+loading it runs nothing new, so only a file that imports one of the new
+names, or the module whole, can observe it.
+That's a named import or re-export of a new name,
+and any import that takes the whole module: `import * as`,
+a default import, a side-effect import, `export *`, `require()`,
+a dynamic `import()`, `vi.mock()`.
+Text readers and globs see it, as for any change.
+A barrel that re-exports a new name is a change of its own,
+and selects the importers of that name.
+
+A literal is a number, a string, a template without `${`, `true`,
+`false`, `null`, `undefined`, `NaN` or `Infinity`,
+or an array or object of them, joined by arithmetic and unary operators.
+TypeScript adds simple annotations, as `: Array<string>`,
+and `as const`.
+The declarations are whole lines, between two top-level statements,
+each ending with `;`, and no name they declare appears in the base
+version of the file, comments included.
+
+Everything else is a change to the whole module:
+
+- a changed or removed export, or any other edit in the same file;
+- a value that names a binding, calls, interpolates,
+  or is a BigInt (mixing one with a number throws);
+- `export function`: bivium doesn't parse a function's body,
+  and one that doesn't parse would break every importer;
+- `export class`, whose static fields run, `export default`,
+  `export { … }` and any re-export;
+- a declaration without `;`, or one that would continue the statement
+  around it;
+- a comment a tool reads, in the new lines.
+
+For a suite that checks types, a comment edit elsewhere in the file
+makes the change whole, as above.
+A component's `<script>` declares no exports this way,
+so a `.svelte` edit is only ever comments or the whole file.
+
 ## Lockfiles
 
 A dependency bump changes a lockfile, and no file imports a lockfile,
@@ -162,6 +256,7 @@ What bivium leaves to other tools, and what to use instead:
 | parse `yarn.lock` or `bun.lockb` | they're files like any other, so a change to one doesn't seed packages |
 | select below the file | a test file is selected whole, every case in it |
 | follow an import it can't read | the file counts as depending on every change, so its tests always run |
+| see code read its own source at run time (`fn.toString()`, a stack trace's line numbers) | name the file in the test's `@reads`, so an edit to its comments selects the test |
 | build or cache outputs | Nx, Turborepo, or Bazel, which skip whole projects |
 
 ## Compared with

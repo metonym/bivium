@@ -130,6 +130,13 @@ With `types: false`, the orphan rule counts a type-only reach only for a
 declaration file, since the runner may load any other file by name.
 List a types-only module under `root` in `nonInputs`.
 
+With `types: false`, an edit to a script's comments alone selects only
+what reads it as text.
+With `types: true`, JSDoc is a type,
+so it selects the file's
+importers
+([Edits only some files can see](how-it-works.md#edits-only-some-files-can-see)).
+
 ## What the graph reads
 
 The graph is bivium's map of which file depends on which.

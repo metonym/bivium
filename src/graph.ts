@@ -578,14 +578,21 @@ export function reaches(
 export function walksByTypes(
   graph: Graph,
   changed: Iterable<string>,
-  options: Omit<WalkOptions, "types"> = {},
+  {
+    seals,
+    ...options
+  }: Omit<WalkOptions, "types" | "sealed"> & { seals?: Seals } = {},
 ): (types: boolean) => Set<string> {
   const seeds = [...changed];
   const walks = new Map<boolean, Set<string>>();
   return (types) => {
     let walk = walks.get(types);
     if (!walk) {
-      walk = affectedBy(graph, seeds, { ...options, types });
+      walk = affectedBy(graph, seeds, {
+        ...options,
+        types,
+        ...(seals && { sealed: types ? seals.types : seals.runtime }),
+      });
       walks.set(types, walk);
     }
     return walk;
@@ -632,6 +639,17 @@ function fileKind(graph: Graph, dependent: string, node: string): Via["kind"] {
   return dependent.endsWith(".html") ? "html" : "import";
 }
 
+// Seed → the only dependents it reaches, since no other can observe its
+// edit (`edits.ts`).
+export type Sealed = ReadonlyMap<string, ReadonlySet<string>>;
+
+// A suite that runs code and one that checks types each need their own,
+// since JSDoc is a type.
+export interface Seals {
+  runtime: Sealed;
+  types: Sealed;
+}
+
 export interface WalkOptions {
   includeUnknown?: boolean;
   // Seeds no unknown node depends on: ignored files, which no test can
@@ -646,12 +664,28 @@ export interface WalkOptions {
   // node isn't a change, so what it puts on every change skips its readers.
   readers?: boolean;
   opaque?: (path: string) => boolean;
+  // Seeds that reach only the dependents listed, until the walk reaches
+  // one some other way: then its change is one any dependent can observe.
+  // Their readers, globs and unknown nodes count as usual.
+  sealed?: Sealed;
   // Stops the walk at the first node it matches, for a caller that only
   // asks whether one is reached.
   until?: (path: string) => boolean;
   // Filled with how each node other than a seed was first reached. The walk
   // is breadth-first, so following them back is a shortest chain.
   parents?: Map<string, Via>;
+}
+
+function leadsTo(
+  parents: ReadonlyMap<string, Via>,
+  from: string,
+  to: string,
+): boolean {
+  for (let node: string | undefined = from; node !== undefined;) {
+    if (node === to) return true;
+    node = parents.get(node)?.from;
+  }
+  return false;
 }
 
 // Every node that transitively depends on one of `changed` or `quiet`
@@ -668,6 +702,7 @@ export function affectedBy(
     layout,
     readers: seedReaders = true,
     opaque,
+    sealed,
     until,
     parents,
   }: WalkOptions = {},
@@ -678,8 +713,21 @@ export function affectedBy(
   const affected = new Set<string>();
   const queue: string[] = [];
   let done = false;
+  // The sealed seeds, until another change reaches one.
+  let closed: Set<string> | undefined;
   const visit = (path: string, via?: Via) => {
-    if (affected.has(path) || opaque?.(path)) return;
+    if (affected.has(path)) {
+      // Walked again, now without the seal, and explained by the change
+      // that broke it, unless that one came through the seed itself.
+      if (closed?.delete(path)) {
+        queue.push(path);
+        if (via && parents && !leadsTo(parents, via.from, path)) {
+          parents.set(path, via);
+        }
+      }
+      return;
+    }
+    if (opaque?.(path)) return;
     affected.add(path);
     queue.push(path);
     if (via && parents) parents.set(path, via);
@@ -708,6 +756,9 @@ export function affectedBy(
 
   const changedPaths = [...changed];
   for (const path of changedPaths) visit(path);
+  if (sealed && sealed.size > 0) {
+    closed = new Set(changedPaths.filter((path) => sealed.has(path)));
+  }
   // A file unknown nodes depend on: the first seed that isn't quiet.
   const first = queue[0];
   for (const path of quiet) {
@@ -740,7 +791,9 @@ export function affectedBy(
     if (path === undefined) {
       throw new Error("bivium: graph: walked off the queue.");
     }
+    const only = closed?.has(path) ? sealed?.get(path) : undefined;
     for (const dependent of dependents.get(path) ?? []) {
+      if (only && !only.has(dependent)) continue;
       visit(
         dependent,
         parents && { from: path, kind: fileKind(graph, dependent, path) },

@@ -215,7 +215,7 @@ function rootCause(
 
 type Walk = { seeds: string[]; quiet?: string[] } & Pick<
   WalkOptions,
-  "layout" | "opaque" | "types"
+  "layout" | "opaque" | "types" | "sealed"
 >;
 
 // The walks `planTests` ran for the suite, rebuilt: a change to how it
@@ -228,9 +228,10 @@ function walks(
   const { plan, graph } = computed;
   if (from !== undefined) return [{ seeds: [from], types }];
   const { quiet, layout } = plan;
+  const sealed = types ? plan.sealed.types : plan.sealed.runtime;
   const narrowings = plan.narrowings.get(name);
   if (!narrowings) {
-    return [{ seeds: plan.seeds, quiet, layout, types }];
+    return [{ seeds: plan.seeds, quiet, layout, types, sealed }];
   }
   const matched = new Set(narrowings.flatMap((narrowing) => narrowing.matched));
   return [
@@ -239,6 +240,7 @@ function walks(
       quiet,
       layout,
       types,
+      sealed,
     },
     ...narrowings.map((narrowing) => ({
       seeds: [...narrowing.matched, ...narrowing.seeds].filter(

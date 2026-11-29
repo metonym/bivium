@@ -68,6 +68,10 @@ export interface Revision {
   // there. A changed file's is read by the blob OID the diff names, without
   // the merge base.
   readBase: (path: string) => Promise<string | undefined>;
+  // Each changed text file's hunks, from the diff that lists the changes,
+  // so an edit can be read without a git call of its own. A path git
+  // quotes has none.
+  hunks: Map<string, Hunk[]>;
   // Blob OIDs of the tracked files whose working-tree content is known
   // without reading it: unchanged since the merge base in the index and in
   // the working tree, a regular file, and not skip-worktree or
@@ -87,6 +91,93 @@ const INDEX_ENTRY = /^(\S) (\d{6}) ([0-9a-f]+) (\d)\t(.*)$/;
 // spec: `diff --raw`: `:<mode> <mode> <oid> <oid> <status>\t<path>`, the
 // merge base's side first.
 const RAW_ENTRY = /^:(\d{6}) \d{6} ([0-9a-f]+) [0-9a-f]+ ([A-Z])\d*\t(.*)$/;
+
+// The patch the diff prints after its raw lines: no context, and in
+// git's own format, since the user's config must not change how it reads.
+const PATCH = [
+  "-p",
+  "-U0",
+  "--no-color",
+  "--no-ext-diff",
+  "--no-textconv",
+  "--src-prefix=a/",
+  "--dst-prefix=b/",
+];
+
+// spec: a hunk header, `@@ -<start>[,<count>] +<start>[,<count>] @@`; a
+// missing count is 1.
+const HUNK = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
+
+// A zero-context hunk: the lines a change removed and the ones it added in
+// their place, each without its line break, and whether the last of each
+// side ended the file without one.
+export interface Hunk {
+  oldCount: number;
+  newStart: number;
+  newCount: number;
+  removed: string[];
+  added: string[];
+  removedOpen: boolean;
+  addedOpen: boolean;
+}
+
+// The raw lines, then each file's hunks by its `+++ b/` path. A line
+// inside a hunk always starts with `-`, `+` or `\`, so no content line is
+// read as a header.
+function parseDiff(output: string): {
+  raw: string[];
+  hunks: Map<string, Hunk[]>;
+} {
+  const all = output.split("\n");
+  const raw: string[] = [];
+  let i = 0;
+  for (; i < all.length; i++) {
+    const line = all[i] ?? "";
+    if (!line.startsWith(":")) break;
+    raw.push(line);
+  }
+  const hunks = new Map<string, Hunk[]>();
+  let file: Hunk[] | undefined;
+  let hunk: Hunk | undefined;
+  let last = "";
+  for (; i < all.length; i++) {
+    const line = all[i] ?? "";
+    if (line.startsWith("diff --git ")) {
+      file = undefined;
+      hunk = undefined;
+    } else if (!file) {
+      if (line.startsWith("+++ b/")) {
+        file = [];
+        hunks.set(line.slice(6), file);
+      }
+    } else if (line.startsWith("@@ ")) {
+      const [, , oldCount, newStart, newCount] = HUNK.exec(line) ?? [];
+      if (newStart === undefined) {
+        throw new Error(`git diff: unexpected line ${line}`);
+      }
+      hunk = {
+        oldCount: Number(oldCount ?? 1),
+        newStart: Number(newStart),
+        newCount: Number(newCount ?? 1),
+        removed: [],
+        added: [],
+        removedOpen: false,
+        addedOpen: false,
+      };
+      file.push(hunk);
+    } else if (hunk && line.startsWith("-")) {
+      hunk.removed.push(line.slice(1));
+      last = "-";
+    } else if (hunk && line.startsWith("+")) {
+      hunk.added.push(line.slice(1));
+      last = "+";
+    } else if (hunk && line.startsWith("\\")) {
+      if (last === "-") hunk.removedOpen = true;
+      else hunk.addedOpen = true;
+    }
+  }
+  return { raw, hunks };
+}
 
 // Why the diffs against `base` failed, when the clone lacks what they
 // need: the base itself, or the history back to where HEAD forked from it.
@@ -160,7 +251,7 @@ export async function readRevision(
   // runs everything).
   const [listing, diff, staged] = await Promise.all([
     gitOrThrow(cwd, "ls-files", "-s", "-v", "-o", "--exclude-standard"),
-    gitOrThrow(cwd, "diff", "--raw", "--no-abbrev", ...diffArgs),
+    gitOrThrow(cwd, "diff", "--raw", "--no-abbrev", ...PATCH, ...diffArgs),
     gitOrThrow(cwd, "diff", "--cached", "--name-only", ...diffArgs),
   ]).catch(async (error: unknown) => {
     throw (await missingHistory(cwd, base)) ?? error;
@@ -175,7 +266,8 @@ export async function readRevision(
   const before = new Map<string, string | undefined>();
   const diffed: string[] = [];
   const layout = new Set(untracked);
-  for (const line of lines(diff)) {
+  const { raw, hunks } = parseDiff(diff);
+  for (const line of raw) {
     const [, mode, oid, status, path] = RAW_ENTRY.exec(line) ?? [];
     if (
       mode === undefined ||
@@ -261,6 +353,7 @@ export async function readRevision(
     layout,
     mergeBase,
     readBase,
+    hunks,
     blobs: oids,
     present,
   };

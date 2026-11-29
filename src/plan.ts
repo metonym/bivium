@@ -4,11 +4,14 @@ import {
   type ResolvedNarrower,
   type ResolvedSuite,
 } from "./config.ts";
+import type { ScriptEdit } from "./edits.ts";
 import {
   affectedBy,
   DECLARATION,
   type Graph,
   reaches,
+  type Sealed,
+  type Seals,
   walksByTypes,
 } from "./graph.ts";
 import { type PackageDiff, packageSeeds } from "./lockfile.ts";
@@ -45,6 +48,10 @@ export interface Plan {
   // Per suite, when one of its tests runs only some cases: every case its
   // selected tests run, the list `run` hands the command.
   caseLists: Map<string, string[]>;
+  // The changed scripts whose edit only some dependents can observe, a
+  // line per file, and the seal on each walk.
+  edits: string[];
+  sealed: Seals;
 }
 
 export interface Narrowed {
@@ -63,6 +70,10 @@ interface PlanTestsOptions {
   // What each changed `tsconfig.json` or `package.json` the package diff
   // doesn't account for can affect.
   settings?: ReadonlyMap<string, SettingChange>;
+  // The changed scripts whose edit narrows (`edits.ts`), and the
+  // dependents that can observe each.
+  edits?: ReadonlyMap<string, ScriptEdit>;
+  seals?: Seals | undefined;
 }
 
 // A CI step output is one string, so a selection is `all`, `none`, or its
@@ -175,7 +186,13 @@ function narrowedWalk(
     quiet,
     layout,
     types,
-  }: { quiet: string[]; layout: ReadonlySet<string>; types: boolean },
+    sealed,
+  }: {
+    quiet: string[];
+    layout: ReadonlySet<string>;
+    types: boolean;
+    sealed: Sealed;
+  },
   coarse: Set<string>,
   narrowings: Narrowing[],
 ): Set<string> {
@@ -183,7 +200,7 @@ function narrowedWalk(
   const fine = affectedBy(
     graph,
     seeds.filter((seed) => !matched.has(seed)),
-    { quiet, layout, types },
+    { quiet, layout, types, sealed },
   );
   for (const narrowing of narrowings) {
     const walk = affectedBy(graph, [...narrowing.matched, ...narrowing.seeds], {
@@ -297,6 +314,8 @@ export function planTests(
     narrowed = [],
     packages,
     settings,
+    edits,
+    seals,
   }: PlanTestsOptions = {},
 ): Plan {
   const { relevant, quiet, packageFiles, settingFiles, causes } = classify(
@@ -334,7 +353,17 @@ export function planTests(
     ...packageFiles,
     ...bumped.seeds.keys(),
   ];
-  const affected = walksByTypes(graph, seeds, { quiet, layout });
+  const { notes: editNotes, sealed } = sealedSeeds(
+    relevant.filter((file) => !settingCauses.has(file)),
+    edits,
+    seals,
+  );
+  const affected = walksByTypes(graph, seeds, {
+    quiet,
+    layout,
+    seals: sealed,
+  });
+  const sealedFor = (types: boolean) => (types ? sealed.types : sealed.runtime);
   const nodes = [...graph.keys()];
   const tests = new Map(
     config.suites.map((suite) => [suite.name, nodes.filter(suite.isTest)]),
@@ -392,7 +421,7 @@ export function planTests(
       ? narrowedWalk(
           graph,
           seeds,
-          { quiet, layout, types: suite.types },
+          { quiet, layout, types: suite.types, sealed: sealedFor(suite.types) },
           coarse,
           narrowing,
         )
@@ -418,6 +447,7 @@ export function planTests(
             quiet,
             layout,
             types: suite.types,
+            sealed: sealedFor(suite.types),
             includeUnknown: false,
             opaque: (node) => walls.has(node),
           },
@@ -450,5 +480,37 @@ export function planTests(
     cases,
     caseTotals,
     caseLists,
+    edits: editNotes,
+    sealed,
   };
+}
+
+// The seals of the changed files that seed only as themselves: a file
+// some other change seeds too (a setting governs it) stays unsealed.
+function sealedSeeds(
+  files: readonly string[],
+  edits: ReadonlyMap<string, ScriptEdit> | undefined,
+  seals: Seals | undefined,
+): { notes: string[]; sealed: Seals } {
+  const notes: string[] = [];
+  const kept = (all: Sealed | undefined) => {
+    const seal = new Map<string, ReadonlySet<string>>();
+    for (const file of files) {
+      const observers = all?.get(file);
+      if (observers) seal.set(file, observers);
+    }
+    return seal;
+  };
+  const sealed = { runtime: kept(seals?.runtime), types: kept(seals?.types) };
+  for (const file of files) {
+    const edit = edits?.get(file);
+    const shown = edit?.runtime ?? edit?.types;
+    if (!shown) continue;
+    notes.push(
+      shown.kind === "comments"
+        ? `${file}: only comments or line breaks changed`
+        : `${file}: only adds ${shown.names.length === 1 ? "the export" : "the exports"} ${shown.names.join(", ")}`,
+    );
+  }
+  return { notes, sealed };
 }

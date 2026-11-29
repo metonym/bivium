@@ -110,6 +110,7 @@ function logPlan(computed: Computed) {
   for (const line of plan.packages) console.log(line);
   for (const line of plan.settings) console.log(line);
   for (const line of caseNotes(computed)) console.log(line);
+  for (const line of plan.edits) console.log(line);
   for (const { narrower, result } of narrowed) {
     if ("note" in result && result.note) {
       console.log(`${narrower.name}: ${result.note}`);
@@ -239,6 +240,7 @@ async function showPlan(
     ...plan.packages,
     ...plan.settings,
     ...caseNotes(computed),
+    ...plan.edits,
     ...narrowed.flatMap(({ narrower, result }) =>
       "note" in result && result.note
         ? [`${narrower.name}: ${result.note}`]
