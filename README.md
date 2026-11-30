@@ -21,7 +21,7 @@ Piped, or with `--list`, it prints the files, one per line.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/metonym/bivium/master/.github/assets/run-dark.svg">
-  <img alt="bivium run main on Hono, a branch that documents its CORS middleware: 7 of 103 tests run for 1 changed file; Vitest queues the 7 files, passes them one by one, 280 tests in all, and bivium closes with unit passed in 9.64 s" src="https://raw.githubusercontent.com/metonym/bivium/master/.github/assets/run-light.svg">
+  <img alt="bivium run main on Hono, a branch that documents its CORS middleware: 7 of 103 tests run for 1 changed file; Vitest queues the 7 files, passes them one by one, 280 tests in all, and bivium closes with unit passed in 2.91 s" src="https://raw.githubusercontent.com/metonym/bivium/master/.github/assets/run-light.svg">
 </picture>
 
 **Every selection has a reason.**
