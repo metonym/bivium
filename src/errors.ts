@@ -29,6 +29,12 @@ export type BiviumErrorCode =
   | "BV_NO_RUN_COMMAND"
   /** `plan --github` outside a GitHub Actions step. */
   | "BV_NO_GITHUB_OUTPUT"
+  /** A report `record` was given that it can't read. */
+  | "BV_REPORT_UNREADABLE"
+  /** A report that is neither JUnit XML nor Playwright's JSON. */
+  | "BV_REPORT_UNRECOGNIZED"
+  /** A report that names tests, none of them the suite's. */
+  | "BV_REPORT_NO_TESTS"
   /** No config file where bivium looked. */
   | "BV_CONFIG_NOT_FOUND"
   /** The config file failed to load: a syntax error, or one it throws. */
@@ -55,6 +61,9 @@ const KINDS: Record<BiviumErrorCode, BiviumErrorKind> = {
   BV_UNKNOWN_FILE: "usage",
   BV_NO_RUN_COMMAND: "usage",
   BV_NO_GITHUB_OUTPUT: "usage",
+  BV_REPORT_UNREADABLE: "usage",
+  BV_REPORT_UNRECOGNIZED: "usage",
+  BV_REPORT_NO_TESTS: "usage",
   BV_CONFIG_NOT_FOUND: "config",
   BV_CONFIG_UNREADABLE: "config",
   BV_CONFIG_INVALID: "config",

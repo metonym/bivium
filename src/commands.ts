@@ -1,6 +1,7 @@
-// The commands: plan, run, why, check and graph. main.ts imports this
-// module once a command has parsed, so --help, --version and a usage error
-// load none of it; each command imports what only it needs when it runs.
+// The commands: plan, run, why, check and graph (record is record.ts).
+// main.ts imports this module once a command has parsed, so --help,
+// --version and a usage error load none of it; each command imports what
+// only it needs when it runs.
 import { spawn } from "node:child_process";
 import {
   appendFileSync,
@@ -22,7 +23,7 @@ import {
 
 import { type Args, json, type Out, usageError } from "./args.ts";
 import { type Computed, computePlan, prepare } from "./compute.ts";
-import type { ResolvedConfig } from "./config.ts";
+import type { ResolvedConfig, ResolvedSuite } from "./config.ts";
 import { environment, githubOutputPath, nowMs } from "./env.ts";
 import { BiviumError, didYouMean } from "./errors.ts";
 import { duration } from "./human.ts";
@@ -435,7 +436,10 @@ function writeOutputs(
   appendFileSync(output, entries.join(""));
 }
 
-function findSuite(config: ResolvedConfig, name: string | undefined) {
+export function findSuite(
+  config: ResolvedConfig,
+  name: string | undefined,
+): ResolvedSuite | undefined {
   if (name === undefined) return;
   const suite = config.suites.find((candidate) => candidate.name === name);
   if (suite) return suite;

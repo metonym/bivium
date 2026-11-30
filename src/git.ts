@@ -359,6 +359,26 @@ export async function readRevision(
   };
 }
 
+// The files under the roots the working tree has, tracked or untracked
+// and not ignored, as a plan's graph lists them, without a diff: `record`
+// needs no base. NUL-separated, so git quotes no path.
+export async function listFiles(
+  cwd: string,
+  roots: readonly string[],
+): Promise<string[]> {
+  const [listed, deleted] = await Promise.all([
+    gitOrThrow(cwd, "ls-files", "-z", "-c", "-o", "--exclude-standard"),
+    gitOrThrow(cwd, "ls-files", "-z", "-d"),
+  ]);
+  const gone = new Set(deleted.split("\0"));
+  const files = new Set<string>();
+  for (const path of listed.split("\0")) {
+    if (path === "" || gone.has(path)) continue;
+    if (roots.some((root) => inRoot(path, root))) files.add(path);
+  }
+  return sorted(files);
+}
+
 async function show(cwd: string, object: string): Promise<string | undefined> {
   const result = await git(cwd, "show", object);
   return result.status === 0 ? result.stdout : undefined;

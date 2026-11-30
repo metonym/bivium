@@ -5,8 +5,17 @@ import { type Paint, SEPARATOR } from "./terminal.ts";
 // section, within 80 columns. Section heads are bold and defaults gray,
 // so a reader scans for the flag, not the fine print.
 
-const row = (p: Paint, name: string, does: string, preset?: string) =>
-  `  ${name.padEnd(21)}${does}${preset === undefined ? "" : p.dim(`${SEPARATOR}${preset}`)}`;
+const NAME_WIDTH = 21;
+
+// A name too long for its column gets a line of its own, so every
+// description starts in one column, and a narrow terminal wraps each
+// under it.
+function row(p: Paint, name: string, does: string, preset?: string): string {
+  const detail = `${does}${preset === undefined ? "" : p.dim(`${SEPARATOR}${preset}`)}`;
+  return name.length < NAME_WIDTH - 1
+    ? `  ${name.padEnd(NAME_WIDTH)}${detail}`
+    : `  ${name}\n  ${" ".repeat(NAME_WIDTH)}${detail}`;
+}
 
 // Examples carry their intent as a comment, so a reader picks one by
 // what it's for.
@@ -22,6 +31,7 @@ ${p.bold("Usage")}
 ${p.bold("Commands")}
 ${row(p, "plan [base]", "the tests a change can affect, per suite")}
 ${row(p, "run [base]", "run a suite's selected tests")}
+${row(p, "record <suite> <report…>", "merge a run's reports into the suite's timings")}
 ${row(p, "why <test> [file]", "the chain from a change, or a file, to a test")}
 ${row(p, "check", "what the graph can't read, and dead globs")}
 ${row(p, "graph", "each file's test fan-in, and the graph")}
@@ -34,7 +44,7 @@ ${p.bold("Options")}
 ${row(p, "--config <file>", "the config file", "bivium.config.{ts,mts,mjs,js,json}")}
 ${row(p, "--cwd <dir>", "the repository", "the current directory")}
 ${row(p, "--no-cache", "read every file; skip the extraction cache")}
-${row(p, "--json", "plan, why, check, graph: print JSON")}
+${row(p, "--json", "plan, record, why, check, graph: print JSON")}
 ${row(p, "--color, --no-color", "force color on or off", "on in a terminal")}
 ${row(p, "-h, --help", "this help")}
 ${row(p, "-v, --version", "the version")}
@@ -60,6 +70,7 @@ ${p.bold("Examples")}
 ${example(p, "the tests this branch needs, as data", "bivium plan origin/main --json")}
 ${example(p, "how a change to a file reaches a test", "bivium why tests/Button.test.ts src/Button.svelte --format chain")}
 ${example(p, "fail CI when a file bivium can't follow reaches a test", "bivium check --max-unknown 0")}
+${example(p, "record each shard's durations for the next split", "bivium record e2e shards/*/report.json")}
 
 ${p.bold("For agents")}
   Run with --json; read ok and summary. Exit 0 done, 1 check found

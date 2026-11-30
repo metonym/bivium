@@ -26,6 +26,7 @@ const COMMON = ["--config", "--cwd", "--no-cache", "--color", "--no-color"];
 export const FLAGS: Record<string, readonly string[]> = {
   plan: [...COMMON, "--json", "--github", "--list"],
   run: [...COMMON, "--suite"],
+  record: [...COMMON, "--json"],
   why: [...COMMON, "--base", "--json", "--format", "--all"],
   check: [...COMMON, "--base", "--max-unknown", "--json", "--all"],
   graph: [...COMMON, "--suite", "--top", "--json"],
@@ -34,6 +35,8 @@ export const FLAGS: Record<string, readonly string[]> = {
 const POSITIONAL: Record<string, number> = {
   plan: 1,
   run: 1,
+  // A suite, then any number of reports.
+  record: Number.POSITIVE_INFINITY,
   why: 2,
   check: 0,
   graph: 0,

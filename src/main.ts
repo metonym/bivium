@@ -87,6 +87,10 @@ export async function main(argv: string[], io: Io = PIPED): Promise<number> {
   const rest = [...argv.slice(0, at), ...argv.slice(at + 1)];
   try {
     const args = parseArgs(command, rest);
+    if (command === "record") {
+      const { recordCommand } = await import("./record.ts");
+      return await recordCommand(args, out);
+    }
     const { graphCommand, inspect, runCommand } = await import("./commands.ts");
     if (command === "why" || command === "check")
       return await inspect(command, args, out);
