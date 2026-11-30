@@ -397,13 +397,28 @@ export const textWidth = (text: string): number =>
 // 80 columns, because that's the width a terminal opens at.
 export const MEASURE = 80;
 
-// Because a help table's second column starts after a run of two or more
-// spaces, a wrapped description continues there, not at the margin.
-function hangOf(line: string): number {
+// A help table's second column starts after a run of two or more
+// spaces, so a row's wrapped description continues there.
+function gapOf(line: string): number {
   const plain = line.replace(ESCAPE, "");
   const lead = /^ */.exec(plain)?.[0].length ?? 0;
   const gap = /^ *\S.*? {2,}(?=\S)/.exec(plain);
   return gap ? textWidth(gap[0]) : lead;
+}
+
+// A `label: value` line, as `also: a, b` or a list item's `- T6: why`,
+// reads as a label and its value, so a wrap continues under the value.
+const LABEL = /^ *(?:(?:[-*•]|\d+[.)]) +)?[\w.-]+(?:, [\w.-]+)*: +(?=\S)/;
+
+// Where a wrapped line continues: under a table's second column, else
+// under a label's value, else at the line's indent.
+function hangOf(line: string): number {
+  const plain = line.replace(ESCAPE, "");
+  const lead = /^ */.exec(plain)?.[0].length ?? 0;
+  const gap = gapOf(line);
+  if (gap !== lead) return gap;
+  const label = LABEL.exec(plain);
+  return label ? textWidth(label[0]) : lead;
 }
 
 // Columns count only what shows, since a color code in the first half
@@ -450,14 +465,18 @@ function wordsOf(text: string): string[] {
 
 // Words in lines of at most `room` columns; a word wider than that is
 // cut into pieces that fit, when `breakWords`, or else left whole on a
-// line of its own.
+// line of its own. The last line never holds one word alone when the
+// line above can give it one, so a wrap doesn't end on a widow; a
+// separator's phrase, as `· found by walking`, starts its line anyway.
+// A piece of a cut word fills its line, so it's never the one given.
 function wrapWords(
   words: readonly string[],
   room: number,
   breakWords: boolean,
 ): string[] {
-  const lines: string[] = [];
-  let current = "";
+  const lines: string[][] = [];
+  let current: string[] = [];
+  let width = 0;
   for (const word of words) {
     const pieces: string[] = [];
     let rest = word;
@@ -468,17 +487,32 @@ function wrapWords(
     }
     pieces.push(rest);
     for (const piece of pieces) {
-      const next = current === "" ? piece : `${current} ${piece}`;
-      if (current !== "" && textWidth(next) > room) {
+      const pieceWidth = textWidth(piece);
+      if (current.length > 0 && width + 1 + pieceWidth > room) {
         lines.push(current);
-        current = piece;
-      } else {
-        current = next;
+        current = [];
+        width = 0;
       }
+      width += (current.length > 0 ? 1 : 0) + pieceWidth;
+      current.push(piece);
     }
   }
-  if (current !== "") lines.push(current);
-  return lines;
+  if (current.length > 0) lines.push(current);
+  const last = lines.at(-1);
+  const above = lines.at(-2);
+  const lone = last?.[0] ?? "";
+  const given = above?.at(-1) ?? "";
+  if (
+    last?.length === 1 &&
+    above !== undefined &&
+    above.length > 1 &&
+    !lone.replace(ESCAPE, "").startsWith("· ") &&
+    textWidth(`${given} ${lone}`) <= room
+  ) {
+    above.pop();
+    last.unshift(given);
+  }
+  return lines.map((line) => line.join(" "));
 }
 
 // Text whose lines are wider than `width`, wrapped at words: help on a
@@ -513,11 +547,19 @@ const LEAD = /^ */;
 const LIST_ITEM = /^ *(?:[-*•]|\d+[.)]) +(?=\S)/;
 const leadOf = (line: string) =>
   LEAD.exec(line.replace(ESCAPE, ""))?.[0].length ?? 0;
-// Where a line's text continues, since a wrap hangs there: under its
-// second column, an item's text, or its indent.
-const columnOf = (line: string) => {
+// Where a line's text continues, since a wrap hangs there: under an
+// item's text, its second column, or its indent.
+const baseColumnOf = (line: string) => {
   const item = LIST_ITEM.exec(line.replace(ESCAPE, ""));
-  return item ? textWidth(item[0]) : hangOf(line);
+  return item ? textWidth(item[0]) : gapOf(line);
+};
+// A label's value is where a reader's eye goes on, unless a second
+// column claims the line.
+const columnOf = (line: string) => {
+  const label = LABEL.exec(line.replace(ESCAPE, ""));
+  return label && gapOf(line) === leadOf(line)
+    ? textWidth(label[0])
+    : baseColumnOf(line);
 };
 
 // A line continues the paragraph above when it starts where the
@@ -534,8 +576,9 @@ function paragraphsOf(text: string): string[][] {
       line.trim() !== "" &&
       (current.at(-1) ?? "").trim() !== "" &&
       !LIST_ITEM.test(line.replace(ESCAPE, "")) &&
-      hangOf(line) === leadOf(line) &&
-      leadOf(line) === columnOf(first);
+      gapOf(line) === leadOf(line) &&
+      (leadOf(line) === columnOf(first) ||
+        leadOf(line) === baseColumnOf(first));
     if (continues) current.push(line);
     else paragraphs.push([line]);
   }
@@ -557,15 +600,20 @@ function fitParagraph(
     " ",
   );
   const lead = leadOf(first);
-  const column = columnOf(first);
+  const wordsAfter = (at: number) => wordsOf(splitAt(joined, at)[1]);
+  const fits = (at: number) =>
+    at <= width / 2 &&
+    at + Math.max(0, ...wordsAfter(at).map(textWidth)) <= width;
+  // A label too wide to hang under wraps as the line would without it.
+  const labelled = columnOf(first);
+  const column = fits(labelled) ? labelled : baseColumnOf(first);
   const [head, body] = splitAt(joined, column);
   const words = wordsOf(body);
-  const longest = Math.max(0, ...words.map(textWidth));
   const hung = (prefix: string, indent: number) =>
     wrapWords(words, Math.max(1, width - indent), breakWords).map(
       (part, k) => (k === 0 ? prefix : " ".repeat(indent)) + part,
     );
-  if (column === lead || (column <= width / 2 && column + longest <= width)) {
+  if (column === lead || fits(column)) {
     return hung(head, column);
   }
   const [margin, option] = splitAt(head.trimEnd(), lead);
