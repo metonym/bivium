@@ -283,7 +283,6 @@ What bivium leaves to other tools, and what to use instead:
 | scan CSS | `edges` from a stylesheet to its sources, or a [narrower](api.md#narrowers) |
 | parse `yarn.lock` or `bun.lockb` | they're files like any other, so a change to one doesn't seed packages |
 | select below the file | a test file is selected whole, every case in it |
-| record durations | `bun test --update-timings` writes the [timings file](config.md#shards-and-timings); for another runner, a step that turns its report (junit, Playwright's JSON) into that shape |
 | split one test's cases across shards | a test file runs whole in one shard, every case it selects with it |
 | follow an import it can't read | the file counts as depending on every change, so its tests always run |
 | see code read its own source at run time (`fn.toString()`, a stack trace's line numbers) | name the file in the test's `@reads`, so an edit to its comments selects the test |

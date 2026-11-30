@@ -185,7 +185,8 @@ so a count splits by file count, and a target takes `max` shards
 until a run records durations.
 A file in any other shape counts as missing:
 `plan` and `run` print a warning on stderr that names the file
-and what's wrong, and go on, splitting by file count.
+and what's wrong, and go on, splitting by file count;
+`record` warns too, and writes it afresh.
 
 The default path is `.bivium/timings/<name>.json`:
 `.bivium/` holds the cache too when there's no `node_modules`,
@@ -196,9 +197,16 @@ so a CI step can restore it before planning.
 to pass the files longest first.
 [CI](ci.md#shards) has the workflow.
 
-bivium doesn't write the file.
-`bun test --update-timings` does; for Vitest, Jest or Playwright,
-a step that turns the runner's report into this shape does.
+[`bivium record`](cli.md#record) writes the file from the runner's
+reports: JUnit XML from `bun test`, Vitest or jest-junit,
+or Playwright's JSON report.
+It moves each recorded value halfway toward what the run measured,
+so a run 30% slower than usual moves the entry 15%,
+and the next plan's shards don't reshuffle over noise;
+a test the reports don't have keeps its value,
+and an entry for a file that isn't a test of the suite goes.
+`bun test --update-timings` writes the same file for a Bun suite,
+each value as the last run measured it.
 A test file is split whole: its [cases](#cases) all run in the shard
 that has it.
 

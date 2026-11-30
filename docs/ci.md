@@ -192,7 +192,10 @@ A push after a red one reruns both pushes' changes.
 A suite with [`shards`](config.md#shards-and-timings) gets its selection
 split by recorded durations, one shard per job.
 The plan job restores the timings file before it plans,
-and a matrix job runs one shard each:
+and a matrix job runs one shard each.
+For a Bun suite, `bun test --update-timings` records the durations;
+for any other runner,
+see [another runner's durations](#another-runners-durations):
 
 ```yaml
 jobs:
@@ -299,6 +302,86 @@ Without a timings file, a count splits by file count,
 and a target takes `max` shards.
 Each run on the default branch records the tests it ran,
 and later plans balance by them.
+
+### Another runner's durations
+
+A runner other than `bun test` writes a report instead,
+and [`bivium record`](cli.md#record) merges every shard's into the
+timings file.
+For a Playwright suite `e2e`, whose `e2e-matrix`
+and `e2e-shards` the plan job passes on as it does `unit`'s:
+
+```yaml
+  e2e:
+    needs: plan
+    if: needs.plan.outputs.e2e-shards != '0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.e2e-matrix) }}
+    name: e2e (shard ${{ matrix.shard }})
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - run: bun ci
+      - run: bunx playwright install --with-deps chromium
+      - run: bunx playwright test --reporter=json ${{ matrix.files }}
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/report.json
+      # Uploaded when a test fails too: its durations still count.
+      - if: ${{ !cancelled() && github.ref == 'refs/heads/master' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: report-e2e-${{ matrix.shard }}
+          path: ${{ runner.temp }}/report.json
+  timings:
+    needs: e2e
+    if: ${{ !cancelled() && github.ref == 'refs/heads/master' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      # record reads the config, and the suite's tests, to drop a deleted
+      # test's entry.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .bivium/timings
+          key: bivium-timings-${{ github.run_id }}
+          restore-keys: bivium-timings-
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: report-e2e-*
+          path: reports
+      - run: bunx --bun bivium record e2e reports/*/report.json
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .bivium/timings
+          key: bivium-timings-${{ github.run_id }}
+```
+
+The checkout needs no history: `record` lists the files,
+and diffs nothing.
+With several suites, one `timings` job runs `record` for each,
+or the Bun step above for a Bun suite, then saves once,
+since a run's cache key can be saved only once.
+Vitest and Jest write JUnit XML the same way
+([`record`](cli.md#record) has each runner's flags).
+
+`record` and `--update-timings` differ in how a value changes:
+`record` moves each entry halfway to what the run measured,
+so one slow run doesn't reshuffle the next plan's shards,
+and drops a deleted test's entry; `--update-timings` writes what the
+last run took, and the merge above keeps every entry.
+A Bun suite can use `record` too:
+`bun test --reporter=junit --reporter-outfile=report.xml` writes a
+report it reads.
 
 ## What a plan costs
 

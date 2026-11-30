@@ -9,12 +9,13 @@ bivium run --suite unit               # run the unit suite's selection
 bivium why tests/Button.test.ts       # how a change reaches this test
 ```
 
-It has five commands:
+It has six commands:
 
 | Command | What it answers |
 | --- | --- |
 | [`plan`](#plan) | which tests of each suite a change can reach |
 | [`run`](#run) | whether one suite's selected tests pass, in its runner |
+| [`record`](#record) | how long each test took, kept for the next plan's shards |
 | [`why`](#why) | how a change reaches one test, edge by edge |
 | [`check`](#check) | what makes plans wider than they need to be |
 | [`graph`](#graph) | which files reach the most tests |
@@ -228,6 +229,94 @@ A second Ctrl-C, while the runner cleans up, kills it and exits at once.
 and exits 143.
 Piped, or for a coding agent, the line is on
 stderr: `bivium run: unit stopped by Ctrl-C after 1.04 s`.
+
+## record
+
+`record` merges a run's test reports into a suite's
+[timings file](config.md#shards-and-timings): the durations `plan`
+splits shards by, and `run` orders files by.
+
+```sh
+bivium record <suite> <report…> [--json]
+```
+
+A report is JUnit XML or Playwright's JSON report;
+`record` tells which from what the file holds, not its name.
+Each runner writes one this way:
+
+| Runner | Report |
+| --- | --- |
+| `bun test` | `--reporter=junit --reporter-outfile=report.xml` |
+| Vitest | `--reporter=junit --outputFile=report.xml` |
+| Jest | the jest-junit reporter, with `addFileAttribute: "true"` or `suiteNameTemplate: "{filepath}"`, so it names each test's file |
+| Playwright | `--reporter=json`, with `PLAYWRIGHT_JSON_OUTPUT_FILE=report.json` |
+
+A test file's duration is its suite's `time` in a JUnit report,
+which counts its hooks and setup, or the sum of its test cases'
+when no suite gives one.
+In Playwright's report, it's the sum of every attempt in every project,
+retries included, since the shard spent that time.
+
+A report names files as its runner saw them,
+relative to where it ran or absolute, so each path is read as:
+
+1. a test of the suite, as written, from the repository root;
+2. absolute and under the root (`--cwd`), relative to the root;
+3. absolute from another checkout, as another machine's runner writes
+   it: its longest tail that's a test;
+4. relative to a folder below the root,
+   as a runner started in a package writes it:
+   the one test whose path ends with it.
+
+The folder the report is in doesn't count,
+since CI downloads it wherever a step puts it.
+A path two tests end with is left out, and so is one no test has;
+a line on stderr names them.
+
+Several reports are one run's shards.
+A file runs in one shard, so each comes from the report that has it;
+when two do, the larger counts.
+Each recorded value then moves halfway to what the run measured,
+so 10 to 30% of noise between runs doesn't reshuffle the next plan's
+shards, and a file that got slower is 75% of the way there after
+two runs.
+A file this run has no measurement of keeps its value;
+an entry for a file that isn't a test of the suite goes.
+The file is written to a temporary file and renamed over the old one,
+so a reader never sees half of it.
+
+```console
+$ bunx bivium record e2e shards/e2e-1/report.json shards/e2e-2/report.json
+✓ Recorded 3 of 3 e2e tests · 3 new, 0 dropped · 19.1 s in …/timings/e2e.json
+```
+
+The line counts the tests recorded out of the suite's,
+those with no entry before, the entries dropped,
+and what the file's durations add up to.
+On a terminal it fits 80 columns, the path cut from the left;
+piped, or for a coding agent, the path is whole and there's no `✓`.
+
+`--json` prints the same as data:
+
+| Field | Holds |
+| --- | --- |
+| `ok` | `true`; a failure exits 2 with `error` instead |
+| `suite`, `timings` | the suite, and its timings file |
+| `reports` | each report: `{ file, format, tests }`, the format `junit` or `playwright`, and how many of the suite's tests it has |
+| `summary` | `{ tests, recorded, new, kept, dropped, totalMs }`: the suite's tests, those measured, those with no entry before, those kept unmeasured, the entries dropped, and the file's total |
+| `unmatched` | the paths the reports name that no test of the suite has |
+
+`record` exits 2, and leaves the timings file as it was,
+for a report it can't read (`BV_REPORT_UNREADABLE`),
+one that's neither format (`BV_REPORT_UNRECOGNIZED`),
+or one that names tests but none of the suite's (`BV_REPORT_NO_TESTS`),
+such as jest-junit's default, which names `describe` blocks, not files.
+It names every such report at once:
+
+```text
+bivium record: shards/e2e-3/report.json: no such file
+bivium record: timings.json: JSON, but not Playwright's report: it has no suites; record reads JUnit XML (bun test --reporter=junit, Vitest's junit reporter, jest-junit) and Playwright's JSON reporter
+```
 
 ## why
 
@@ -449,6 +538,8 @@ Each command has a JSON form that answers one question:
   as `file:line`.
 - `bivium check --json` gives `ok` and a `summary` of what widens plans,
   then each node with a `fix`.
+- `bivium record <suite> <report…> --json` gives a `summary` of what it
+  recorded, and the `unmatched` paths it left out.
 
 Read the exit status first: 0 done, 1 `check` found problems,
 2 an error.
