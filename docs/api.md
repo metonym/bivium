@@ -98,12 +98,21 @@ walk without it selects.
 `narrow()` gets one object:
 
 - `root`, the repository;
-- `base` and `head`, the merge base and the working tree,
-  each with `commit` and `read(path)`;
+- `base` and `head`, the merge base and the working tree, each a `Tree`;
   in a [`cost`](cli.md#cost) replay, the parent and the commit;
 - `changed`, the matched files;
 - `graph`, read-only: `nodes()`, `importers(node)`, `dependents(nodes)`,
-  and `tests(suite)`.
+  and `tests(suite)`;
+- `cache`, a `Map` of the narrower's own that lasts the process.
+
+A `Tree` has:
+
+| Member | Is |
+| --- | --- |
+| `commit` | the commit, or `undefined` for the working tree |
+| `read(path)` | the file's text, or `undefined` if the tree has none |
+| `oid(path)` | the file's git blob id, the same in every tree where its content is |
+| `id(globs)` | an id for the files the globs match, the same in every tree where they have the same paths and content |
 
 It returns one of two shapes:
 
@@ -118,6 +127,44 @@ runs its suites in full with the reason too.
 carbon-components-svelte runs one built on
 [crassus](https://github.com/metonym/crassus), a CSS cascade
 regression tool.
+
+### Work per tree
+
+A `cost` replay calls a narrower for each commit that changed its files,
+and one commit's head is the next one's base.
+To compile each distinct tree once, key the compile by the tree's `id`
+for the files it reads, in `cache`.
+The second type parameter of `Narrower` types what `cache` holds:
+
+```ts
+const css: Narrower<"e2e", Promise<Rules>> = {
+  name: "css",
+  match: "styles/**",
+  opaque: "dist/*.css",
+  suites: ["e2e"],
+  async narrow({ base, head, cache }) {
+    const rulesOf = async (tree: Tree) => {
+      const id = await tree.id("styles/**");
+      let rules = cache.get(id);
+      if (rules === undefined) {
+        // The promise, so a call for the same tree meanwhile waits for it.
+        rules = compile(tree.commit);
+        cache.set(id, rules);
+      }
+      return rules;
+    };
+    const [before, after] = await Promise.all([rulesOf(base), rulesOf(head)]);
+    const rules = diffRules(before, after);
+    if (!rules) return { all: "a rule that requires no class changed" };
+    return { seeds: sourcesSpelling(rules) };
+  },
+};
+```
+
+`Rules` stands for your compile's result.
+
+A narrower's `cache` is keyed by its `name`.
+`bivium cost --no-narrowers` skips narrowers altogether.
 
 ## Related
 

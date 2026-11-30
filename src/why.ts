@@ -64,6 +64,9 @@ type Explanation =
       // and one of them, from this suite if it can be.
       reaches?: Record<string, number>;
       example?: string;
+      // The suite's non-input a chain would reach the test through, where
+      // the walk stops.
+      nonInput?: string;
     }
   | ({
       kind: "chain";
@@ -219,19 +222,22 @@ type Walk = { seeds: string[]; quiet?: string[] } & Pick<
 >;
 
 // The walks `planTests` ran for the suite, rebuilt: a change to how it
-// walks must change this too.
+// walks must change this too. Without `cut`, they go on through the
+// suite's non-inputs, to find where a chain stops.
 function walks(
   computed: Computed,
-  { name, types }: ResolvedSuite,
+  { name, types, isNonInput }: ResolvedSuite,
   from: string | undefined,
+  cut: boolean,
 ): Walk[] {
   const { plan, graph } = computed;
-  if (from !== undefined) return [{ seeds: [from], types }];
+  const stop = cut ? { opaque: isNonInput } : {};
+  if (from !== undefined) return [{ seeds: [from], types, ...stop }];
   const { quiet, layout } = plan;
   const sealed = types ? plan.sealed.types : plan.sealed.runtime;
   const narrowings = plan.narrowings.get(name);
   if (!narrowings) {
-    return [{ seeds: plan.seeds, quiet, layout, types, sealed }];
+    return [{ seeds: plan.seeds, quiet, layout, types, sealed, ...stop }];
   }
   const matched = new Set(narrowings.flatMap((narrowing) => narrowing.matched));
   return [
@@ -241,16 +247,40 @@ function walks(
       layout,
       types,
       sealed,
+      ...stop,
     },
-    ...narrowings.map((narrowing) => ({
-      seeds: [...narrowing.matched, ...narrowing.seeds].filter(
-        (seed) => graph.has(seed) || computed.changed.includes(seed),
-      ),
-      opaque: narrowing.narrower.opaque,
-      layout,
-      types,
-    })),
+    ...narrowings.map((narrowing) => {
+      const { opaque } = narrowing.narrower;
+      return {
+        seeds: [...narrowing.matched, ...narrowing.seeds].filter(
+          (seed) => graph.has(seed) || computed.changed.includes(seed),
+        ),
+        opaque: cut
+          ? (node: string) => opaque(node) || isNonInput(node)
+          : opaque,
+        layout,
+        types,
+      };
+    }),
   ];
+}
+
+// The first of the suite's non-inputs, from the change's end, on the
+// shortest chain that would reach `test` if the walk went on through them.
+function nonInputOn(
+  computed: Computed,
+  suite: ResolvedSuite,
+  from: string | undefined,
+  test: string,
+): string | undefined {
+  const found = shortestChain(
+    computed,
+    walks(computed, suite, from, false),
+    test,
+  );
+  if (!found) return undefined;
+  const nodes = [found.root, ...found.edges.map(([node]) => node).reverse()];
+  return nodes.find(suite.isNonInput);
 }
 
 // A file with unknown dependencies ends the chain, since it depends on
@@ -335,18 +365,29 @@ function unselected(
   computed: Computed,
   suite: string,
   from: string | undefined,
+  nonInput: string | undefined,
 ): Explanation {
   const changed = computed.changed.length;
-  if (from === undefined) return { kind: "unselected", suite, changed };
+  const stop = nonInput === undefined ? {} : { nonInput };
+  if (from === undefined) {
+    return { kind: "unselected", suite, changed, ...stop };
+  }
   // What the file's own chains reach: a test that runs on every change
   // would be selected by any file, so it says nothing about this one.
-  const reachedBy = walksByTypes(computed.graph, [from], {
-    includeUnknown: false,
-  });
+  const options = { includeUnknown: false };
+  const reachedBy = walksByTypes(computed.graph, [from], options);
   const reaches: Record<string, number> = {};
   let example: string | undefined;
-  for (const { name, isTest, types } of config.suites) {
-    const tests = sorted(reachedBy(types)).filter((node) => isTest(node));
+  for (const { name, isTest, isNonInput, types } of config.suites) {
+    const uncut = reachedBy(types);
+    const reached = [...uncut].some(isNonInput)
+      ? affectedBy(computed.graph, [from], {
+          ...options,
+          types,
+          opaque: isNonInput,
+        })
+      : uncut;
+    const tests = sorted(reached).filter((node) => isTest(node));
     if (tests.length === 0) continue;
     reaches[name] = tests.length;
     if (name === suite || example === undefined) example = tests[0];
@@ -358,6 +399,7 @@ function unselected(
     changed,
     reaches,
     ...(example !== undefined && { example }),
+    ...stop,
   };
 }
 
@@ -382,9 +424,12 @@ export async function explain(
   if (from === undefined && computed.plan.full.includes(suite.name)) {
     return { kind: "full", suite: suite.name, reasons: computed.plan.reasons };
   }
-  const candidates = walks(computed, suite, from);
+  const candidates = walks(computed, suite, from, true);
   const found = shortestChain(computed, candidates, test);
-  if (!found) return unselected(config, computed, suite.name, from);
+  if (!found) {
+    const stop = nonInputOn(computed, suite, from, test);
+    return unselected(config, computed, suite.name, from, stop);
+  }
   const context: Context = {
     root,
     config,
@@ -661,8 +706,17 @@ function moreLine(more: string[], all: boolean) {
 function unselectedMessage(
   explanation: Extract<Explanation, { kind: "unselected" }>,
 ) {
-  const { from, changed, reaches, example } = explanation;
+  const { suite, from, changed, reaches, example, nonInput } = explanation;
+  const stopped =
+    nonInput === undefined
+      ? undefined
+      : nonInput === from
+        ? `a non-input of ${suite}, so the walk stops there`
+        : `its chain runs through ${nonInput}, a non-input of ${suite}, so the walk stops there`;
   if (from === undefined) {
+    if (nonInput !== undefined) {
+      return `Not selected: the chain from a change runs through ${nonInput}, a non-input of ${suite}, so the walk stops there.`;
+    }
     return changed === 0
       ? "Not selected: nothing changed."
       : `Not selected: ${changed === 1 ? "the changed file doesn't reach" : `none of the ${changed} changed files reaches`} it.`;
@@ -672,7 +726,7 @@ function unselectedMessage(
   );
   const total = Object.values(reaches ?? {}).reduce((a, b) => a + b, 0);
   return [
-    `Not selected by a change to ${from}: no chain reaches it.`,
+    `Not selected by a change to ${from}: ${stopped ?? "no chain reaches it"}.`,
     total === 0
       ? "Its chains reach no test."
       : `Its chains reach ${plural(total, "test", "tests")} (${counts.join(", ")}), such as ${example}.`,

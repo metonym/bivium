@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -52,6 +53,14 @@ export function lines(output: string): string[] {
   return output.split("\n").filter(Boolean);
 }
 
+// invariant: an id is git's blob id, so a file has the same one in base
+// and head when its content is the same, and a narrower's key holds.
+export interface BlobIds {
+  // Every path the side has, in any order.
+  paths: () => Promise<readonly string[]>;
+  oid: (path: string) => Promise<string | undefined>;
+}
+
 export interface Revision {
   // Tracked and untracked files under the roots.
   files: string[];
@@ -88,6 +97,9 @@ export interface Revision {
   head: string | undefined;
   // A file's content in what's planned, or `undefined` if it has none.
   readHead: (path: string) => Promise<string | undefined>;
+  // Each side's blob ids, asked of git or hashed only when a narrower asks.
+  baseIds: BlobIds;
+  headIds: BlobIds;
 }
 
 function hasCode(error: unknown, codes: readonly string[]): boolean {
@@ -109,6 +121,57 @@ export async function readIfFile(path: string): Promise<string | undefined> {
     if (hasCode(error, ["ENOENT", "EISDIR"])) return undefined;
     throw error;
   }
+}
+
+export interface TreeEntry {
+  mode: string;
+  oid: string;
+}
+
+// spec: `ls-tree -r`: `<mode> <type> <oid>\t<path>`, paths as `ls-files`
+// spells them, so they match the diff's as a plan's do.
+const TREE_ENTRY = /^(\d{6}) \w+ ([0-9a-f]+)\t(.*)$/;
+
+export async function readTree(
+  cwd: string,
+  commit: string,
+): Promise<ReadonlyMap<string, TreeEntry>> {
+  const listing = await gitOrThrow(cwd, "ls-tree", "-r", commit);
+  const tree = new Map<string, TreeEntry>();
+  for (const line of lines(listing)) {
+    const [, mode, oid, path] = TREE_ENTRY.exec(line) ?? [];
+    if (mode === undefined || oid === undefined || path === undefined) {
+      throw new Error(`bivium: git: unexpected ls-tree line ${line}.`);
+    }
+    tree.set(path, { mode, oid });
+  }
+  return tree;
+}
+
+// spec: a blob's id is the SHA-1 of `blob <size>\0` and its bytes, as
+// `git hash-object` computes it. A SHA-256 repository's ids differ, which
+// only costs a narrower's cache a miss.
+async function hashFile(path: string): Promise<string | undefined> {
+  let bytes: Buffer;
+  try {
+    bytes = await readFile(path);
+  } catch (error) {
+    if (hasCode(error, ["ENOENT", "EISDIR"])) return undefined;
+    throw error;
+  }
+  return createHash("sha1")
+    .update(`blob ${bytes.length}\0`)
+    .update(bytes)
+    .digest("hex");
+}
+
+// A narrower may never ask, so nothing is listed until one does.
+function once<T>(load: () => Promise<T>): () => Promise<T> {
+  let pending: Promise<T> | undefined;
+  return () => {
+    pending ??= load();
+    return pending;
+  };
 }
 
 // spec: `ls-files -s -v -o`: `<tag> <mode> <oid> <stage>\t<path>` per
@@ -357,6 +420,9 @@ export async function readRevision(
   const tracked = new Set<string>();
   const present = new Set<string>();
   const oids = new Map<string, string>();
+  // The index's ids hold for these files without reading them, under the
+  // roots or not, since a narrower's globs may reach past the roots.
+  const indexed = new Map<string, string>();
   for (const line of entries) {
     const entry = INDEX_ENTRY.exec(line);
     if (!entry) {
@@ -377,18 +443,26 @@ export async function readRevision(
       throw new Error(`bivium: git: unexpected ls-files line ${line}.`);
     }
     tracked.add(path);
+    const clean =
+      !dirty.has(path) &&
+      stage === "0" &&
+      tag === "H" &&
+      (mode === "100644" || mode === "100755");
+    if (clean) indexed.set(path, oid);
     // A submodule is a directory, never a file the graph reads.
     if (mode === "160000" || !underRoots(path)) continue;
     files.add(path);
-    if (dirty.has(path) || stage !== "0" || tag !== "H") continue;
-    if (mode !== "100644" && mode !== "100755") continue;
+    if (!clean) continue;
     present.add(path);
     if (blobs) oids.set(path, oid);
   }
+  const listed = [...tracked, ...untracked];
+  const hashed = new Map<string, Promise<string | undefined>>();
+  const baseTree = once(async () => readTree(cwd, await mergeBase()));
   return {
     // Untracked files come out of order.
     files: sorted(files),
-    listed: [...tracked, ...untracked],
+    listed,
     changed,
     layout,
     mergeBase,
@@ -398,6 +472,23 @@ export async function readRevision(
     present,
     head: undefined,
     readHead: (path) => readIfFile(join(cwd, path)),
+    baseIds: {
+      paths: async () => [...(await baseTree()).keys()],
+      oid: async (path) => (await baseTree()).get(path)?.oid,
+    },
+    headIds: {
+      paths: () => Promise.resolve(listed),
+      oid: (path) => {
+        const known = indexed.get(path);
+        if (known !== undefined) return Promise.resolve(known);
+        let pending = hashed.get(path);
+        if (pending === undefined) {
+          pending = hashFile(join(cwd, path));
+          hashed.set(path, pending);
+        }
+        return pending;
+      },
+    },
   };
 }
 

@@ -14,6 +14,7 @@ import {
   parseDiff,
   PATCH,
   type Revision,
+  type TreeEntry,
 } from "./git.ts";
 import { sorted } from "./sorted.ts";
 
@@ -147,31 +148,6 @@ export async function readWindow(
     commits.push({ commit, parent });
   }
   return { commits: commits.reverse(), after };
-}
-
-export interface TreeEntry {
-  mode: string;
-  oid: string;
-}
-
-// spec: `ls-tree -r`: `<mode> <type> <oid>\t<path>`, paths as `ls-files`
-// spells them, so they match the diff's as a plan's do.
-const TREE_ENTRY = /^(\d{6}) \w+ ([0-9a-f]+)\t(.*)$/;
-
-export async function readTree(
-  cwd: string,
-  commit: string,
-): Promise<ReadonlyMap<string, TreeEntry>> {
-  const listing = await gitOrThrow(cwd, "ls-tree", "-r", commit);
-  const tree = new Map<string, TreeEntry>();
-  for (const line of lines(listing)) {
-    const [, mode, oid, path] = TREE_ENTRY.exec(line) ?? [];
-    if (mode === undefined || oid === undefined || path === undefined) {
-      throw new Error(`bivium: git: unexpected ls-tree line ${line}.`);
-    }
-    tree.set(path, { mode, oid });
-  }
-  return tree;
 }
 
 // The patch covers only files modified in place, since only such an edit
@@ -400,6 +376,10 @@ export async function commitRevision(
           : targets.get(path);
     return oid === undefined ? Promise.resolve(undefined) : reader.read(oid);
   };
+  // invariant: the parent's tree is the commit's with the diff undone, so
+  // its ids need no git call.
+  const baseOid = (path: string) =>
+    before.has(path) ? before.get(path) : tree.get(path)?.oid;
   return {
     files: sorted(files),
     listed: [...tree.keys()],
@@ -416,5 +396,18 @@ export async function commitRevision(
     present: new Set(files),
     head: commit,
     readHead,
+    baseIds: {
+      paths: () =>
+        Promise.resolve(
+          [...new Set([...tree.keys(), ...before.keys()])].filter(
+            (path) => baseOid(path) !== undefined,
+          ),
+        ),
+      oid: (path) => Promise.resolve(baseOid(path)),
+    },
+    headIds: {
+      paths: () => Promise.resolve([...tree.keys()]),
+      oid: (path) => Promise.resolve(tree.get(path)?.oid),
+    },
   };
 }

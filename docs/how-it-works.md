@@ -294,6 +294,11 @@ its relative imports from the working tree.
 A [narrower](api.md#narrowers) gets the commit as `head`:
 `head.commit` names it, and `head.read` reads it.
 One that reads files from `root` itself reads the working tree instead.
+Its `cache` lasts the replay, so one that keeps a compile by `tree.id`
+compiles each distinct tree
+once ([Work per tree](api.md#work-per-tree)).
+`--no-narrowers` skips them: a change one would narrow is charged every
+test the graph reaches, an upper bound.
 
 A selected test is charged to the changed files whose plan alone,
 on that commit's graph, selects it, in equal parts when several do.

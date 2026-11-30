@@ -5,6 +5,7 @@ import {
   type ResolvedSuite,
 } from "./config.ts";
 import type { ScriptEdit } from "./edits.ts";
+import type { Matcher } from "./glob.ts";
 import {
   affectedBy,
   DECLARATION,
@@ -189,11 +190,13 @@ function narrowedWalk(
     layout,
     types,
     sealed,
+    cut,
   }: {
     quiet: string[];
     layout: ReadonlySet<string>;
     types: boolean;
     sealed: Sealed;
+    cut: Matcher | undefined;
   },
   coarse: Set<string>,
   narrowings: Narrowing[],
@@ -202,11 +205,12 @@ function narrowedWalk(
   const fine = affectedBy(
     graph,
     seeds.filter((seed) => !matched.has(seed)),
-    { quiet, layout, types, sealed },
+    { quiet, layout, types, sealed, ...(cut && { opaque: cut }) },
   );
   for (const narrowing of narrowings) {
+    const { opaque } = narrowing.narrower;
     const walk = affectedBy(graph, [...narrowing.matched, ...narrowing.seeds], {
-      opaque: narrowing.narrower.opaque,
+      opaque: cut ? (node) => opaque(node) || cut(node) : opaque,
       layout,
       types,
     });
@@ -229,11 +233,13 @@ export function orphanOf(
   if (!suite.roots.some((root) => inRoot(file, root))) return undefined;
   // The walk stops at the first test or page it reaches. A page is opened
   // by a test's goto(), which the graph reads, so a page no test reaches,
-  // and the files only such pages load, are wired to no test at all. A
-  // suite that runs code is reached only at runtime: a file a test just
-  // type-imports may still be one the runner loads. A declaration file
-  // never is.
-  const wired = (path: string) => suite.isTest(path) || suite.isPage(path);
+  // and the files only such pages load, are wired to no test at all; so
+  // are a non-input, which the runner never reads, and the files only
+  // non-inputs load. A suite that runs code is reached only at runtime: a
+  // file a test just type-imports may still be one the runner loads. A
+  // declaration file never is.
+  const wired = (path: string) =>
+    suite.isTest(path) || suite.isPage(path) || suite.isNonInput(path);
   if (
     reaches(graph, [file], wired, {
       includeUnknown: false,
@@ -247,7 +253,6 @@ export function orphanOf(
   // An importer left pointing at a deleted import-only file can't resolve
   // it, so it runs as unknown anyway.
   if (deleted && config.isImportOnly(file)) return undefined;
-  if (suite.isNonInput(file)) return undefined;
   const typed =
     !suite.types &&
     reaches(graph, [file], suite.isTest, { includeUnknown: false });
@@ -417,13 +422,35 @@ export function planTests(
       suites[suite.name] = { mode: "all" };
       continue;
     }
-    const coarse = affected(suite.types);
+    const shared = affected(suite.types);
+    // A non-input is a dead end for its suite: the runner never reads it,
+    // so nothing reaches a test through it. The walk without the cut is
+    // shared by the suites alike in `types`, and is this suite's when it
+    // reaches none of its non-inputs.
+    const cut = [...shared].some(suite.isNonInput)
+      ? suite.isNonInput
+      : undefined;
+    const coarse = cut
+      ? affectedBy(graph, seeds, {
+          quiet,
+          layout,
+          types: suite.types,
+          sealed: sealedFor(suite.types),
+          opaque: cut,
+        })
+      : shared;
     const narrowing = narrowings.get(suite.name);
     const reached = narrowing
       ? narrowedWalk(
           graph,
           seeds,
-          { quiet, layout, types: suite.types, sealed: sealedFor(suite.types) },
+          {
+            quiet,
+            layout,
+            types: suite.types,
+            sealed: sealedFor(suite.types),
+            cut,
+          },
           coarse,
           narrowing,
         )
@@ -451,7 +478,7 @@ export function planTests(
             types: suite.types,
             sealed: sealedFor(suite.types),
             includeUnknown: false,
-            opaque: (node) => walls.has(node),
+            opaque: (node) => walls.has(node) || (cut?.(node) ?? false),
           },
         );
       },

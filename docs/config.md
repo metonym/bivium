@@ -50,7 +50,7 @@ a set of test files and the command that runs them.
 | `pages` | Pages only a `goto()` opens | none |
 | `setup` | Files the runner loads before every test | none |
 | `wiring` | Files whose change runs the whole suite: another harness, a runner config | none |
-| `nonInputs` | Files under `root` the runner never reads, such as type-check inputs | none |
+| `nonInputs` | Files the runner never reads, such as type-check inputs: no change selects a test through them | none |
 | `types` | Whether the suite's tests can observe types | `true` |
 | `output` | The step output `plan --github` writes | `<name>-tests` |
 | `timings` | The file of each test's recorded duration | `.bivium/timings/<name>.json` |
@@ -113,6 +113,35 @@ Every test of the suite depends on them and on what they import.
 
 `wiring` is for files whose change runs the whole suite,
 such as a second harness or a runner config.
+
+### `nonInputs`
+
+`nonInputs` names files the suite's runner never reads,
+such as type-check inputs, or a module a setup file loads only for
+another script.
+For that suite they're dead ends: a change to one selects none of its
+tests, and nor does a change that reaches them only through one,
+whoever imports it, a setup file included.
+A suite that doesn't list them selects through them as usual.
+
+```ts
+unit: {
+  tests: "tests/**/*.test.ts",
+  setup: ["tests/setup-tests.ts"],
+  // setup-tests.ts imports it only for `test:async`, which CI doesn't run.
+  nonInputs: ["tests/setup-async.ts"],
+},
+```
+
+`why` names the non-input where a chain stops:
+
+```console
+$ bunx bivium why tests/Button.test.ts tests/setup-async.ts --format chain
+Not selected by a change to tests/setup-async.ts: a non-input of unit, so the walk stops there.
+Its chains reach no test.
+```
+
+The orphan rule skips a non-input, and a file only non-inputs import.
 
 ### `types`
 

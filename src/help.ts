@@ -70,6 +70,7 @@ ${p.bold("  cost")}
 ${row(p, "--since <when>", "a date git reads, or a revision", "30 days ago")}
 ${row(p, "--suite <name>", "only this suite's tests", "every suite")}
 ${row(p, "--limit <n>", "files to list, 0 for all", "20")}
+${row(p, "--no-narrowers", "skip narrowers; their files' counts are upper bounds")}
 
 ${p.bold("Examples")}
 ${example(p, "the tests this branch needs, as data", "bivium plan origin/main --json")}

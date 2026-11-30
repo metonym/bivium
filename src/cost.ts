@@ -15,10 +15,16 @@ import { pathToFileURL } from "node:url";
 import { type Args, json, type Out, usageError } from "./args.ts";
 import { cacheDir, ExtractionCache } from "./cache.ts";
 import { findSuite } from "./commands.ts";
-import { type Computed, computePlan, prepare } from "./compute.ts";
+import {
+  type Computed,
+  computePlan,
+  type NarrowCaches,
+  prepare,
+} from "./compute.ts";
 import { CONFIG_FILES, loadConfigFile, type ResolvedConfig } from "./config.ts";
 import { nowMs } from "./env.ts";
 import { BiviumError } from "./errors.ts";
+import { readTree, type TreeEntry } from "./git.ts";
 import {
   type BlobReader,
   commitRevision,
@@ -26,9 +32,7 @@ import {
   type HistoryWindow,
   nextTree,
   readDiffs,
-  readTree,
   readWindow,
-  type TreeEntry,
 } from "./history.ts";
 import { duration } from "./human.ts";
 import type { Plan } from "./plan.ts";
@@ -69,6 +73,8 @@ interface FileCost {
   // several changed files of one commit reach is split equally among them.
   runs: number;
   ms: number;
+  // Whether a narrower would have narrowed one of its changes, had it run.
+  bounded: boolean;
 }
 
 interface Skipped {
@@ -118,17 +124,22 @@ function addCosts(
   config: ResolvedConfig,
   suites: readonly string[],
   msOf: (suite: string, all: readonly string[]) => (test: string) => number,
+  isBounded: (file: string) => boolean,
 ) {
   const { plan, changed, graph, planFor } = computed;
   const costOf = (file: string) => {
     let cost = costs.get(file);
     if (cost === undefined) {
-      cost = { changes: 0, tests: 0, runs: 0, ms: 0 };
+      cost = { changes: 0, tests: 0, runs: 0, ms: 0, bounded: false };
       costs.set(file, cost);
     }
     return cost;
   };
-  for (const file of changed) costOf(file).changes++;
+  for (const file of changed) {
+    const cost = costOf(file);
+    cost.changes++;
+    if (isBounded(file)) cost.bounded = true;
+  }
   // invariant: an ignored file the graph lacks reaches nothing, since the
   // plan's classify drops it, so it's never credited with a test.
   const reaching = changed.filter(
@@ -295,6 +306,9 @@ interface Row {
   testRuns: number;
   costMs?: number;
   shareRatio: number;
+  // With narrowers skipped, for a file one would have narrowed: its
+  // counts are the most its changes could have selected.
+  upperBound?: true;
 }
 
 const rounded = (value: number, places: number) => {
@@ -318,6 +332,7 @@ function rowsOf(costs: ReadonlyMap<string, FileCost>, timed: boolean): Row[] {
       testRuns: rounded(cost.runs, 3),
       ...(timed && { costMs: Math.round(cost.ms) }),
       shareRatio: total === 0 ? 0 : rounded(measure(cost) / total, 4),
+      ...(cost.bounded && { upperBound: true as const }),
     }));
 }
 
@@ -363,12 +378,33 @@ interface Report {
   rows: Row[];
   timed: boolean;
   by: string;
+  narrowers: boolean;
   limit: number;
   elapsedMs: number;
 }
 
+// Without narrowers, a change one would have narrowed counts every test
+// the graph reaches, so the files it matched read high.
+function boundNote(rows: readonly Row[]): string {
+  const bounded = rows.filter((row) => row.upperBound).length;
+  if (bounded === 0) return "narrowers skipped: no change matched one";
+  return bounded === 1
+    ? "narrowers skipped: the count for the 1 file they narrow is an upper bound"
+    : `narrowers skipped: counts for the ${bounded} files they narrow are upper bounds`;
+}
+
 function formatReport(
-  { window, replayed, skipped, rows, timed, by, limit, elapsedMs }: Report,
+  {
+    window,
+    replayed,
+    skipped,
+    rows,
+    timed,
+    by,
+    narrowers,
+    limit,
+    elapsedMs,
+  }: Report,
   paint: Paint,
   terminal: boolean,
 ): string {
@@ -402,9 +438,11 @@ function formatReport(
       : `${plural(replayed, "commit")} replayed`,
     by,
   ].join(SEPARATOR);
-  const notes = [context, ...skipNotes(skipped)].map((note) =>
-    paint.dim(terminal ? truncateWords(note, MEASURE) : note),
-  );
+  const notes = [
+    context,
+    ...(narrowers ? [] : [boundNote(rows)]),
+    ...skipNotes(skipped),
+  ].map((note) => paint.dim(terminal ? truncateWords(note, MEASURE) : note));
   const lines = [verdict, ...notes];
   const shown = limit === 0 ? costly : costly.slice(0, limit);
   if (shown.length > 0) {
@@ -459,6 +497,7 @@ function formatReport(
 
 export async function costCommand({ flags }: Args, out: Out): Promise<0> {
   const limit = parseLimit(flags.get("--limit"));
+  const narrowers = !flags.has("--no-narrowers");
   const { root, config } = await prepare({
     cwd: flags.get("--cwd"),
     // The window's commits are each planned against their parent.
@@ -511,6 +550,9 @@ export async function costCommand({ flags }: Args, out: Out): Promise<0> {
   );
   const costs = new Map<string, FileCost>();
   const skipped: Skipped[] = [];
+  // One commit's head is the next one's base, so a narrower that keys its
+  // work by a tree's id finds it here.
+  const narrowCaches: NarrowCaches = new Map();
   try {
     using reader = createBlobReader(root);
     const configAt = createConfigLoader(
@@ -550,8 +592,15 @@ export async function costCommand({ flags }: Args, out: Out): Promise<0> {
       const computed = await computePlan(root, replay.parent, loaded.config, {
         replay: { revision, cache },
         ...(one && { suites: names }),
+        narrowers,
+        narrowCaches,
       });
-      addCosts(costs, computed, loaded.config, names, msOf);
+      const counted = loaded.config.narrowers.filter((narrower) =>
+        narrower.suites.some((name) => names.includes(name)),
+      );
+      const isBounded = (file: string) =>
+        !narrowers && counted.some((narrower) => narrower.match(file));
+      addCosts(costs, computed, loaded.config, names, msOf, isBounded);
     }
     await cache.save();
   } finally {
@@ -577,6 +626,7 @@ export async function costCommand({ flags }: Args, out: Out): Promise<0> {
         skipped,
         suites: names,
         by: timed ? "durations" : "count",
+        narrowers: narrowers ? "ran" : "skipped",
         total: {
           testRuns: rounded(totalRuns, 3),
           ...(timed && { costMs: totalMs }),
@@ -596,6 +646,7 @@ export async function costCommand({ flags }: Args, out: Out): Promise<0> {
         rows,
         timed,
         by,
+        narrowers,
         limit,
         elapsedMs: nowMs() - out.startMs,
       },

@@ -346,7 +346,8 @@ Options:
 | `source` | each hop's line of source |
 | `json` | the chain as data |
 
-A test that isn't selected gets a line saying so.
+A test that isn't selected gets a line saying so,
+naming the suite's [non-input](config.md#noninputs) where a chain stops.
 Given a `file`, `why` also counts the tests that file's chains reach,
 and names one.
 
@@ -468,7 +469,7 @@ bivium graph --suite e2e --top 5
 changed by the tests those changes selected.
 
 ```sh
-bivium cost [--since <date|rev>] [--suite <name>] [--limit <n>] [--json]
+bivium cost [--since <date|rev>] [--suite <name>] [--limit <n>] [--no-narrowers] [--json]
 ```
 
 Each commit in the window is planned against its first parent,
@@ -528,6 +529,13 @@ Options:
   Default: every suite.
 - `--limit <n>` sets how many files to list, 0 for all.
   Default: 20.
+- `--no-narrowers` skips the [narrowers](api.md#narrowers):
+  a change one would narrow counts every test the graph reaches through
+  it, so its file's counts are an upper bound,
+  and a gray line under the window says so.
+  A narrower that compiles each commit can take most of a replay;
+  one that keeps its compiles [per tree](api.md#work-per-tree) needs
+  this less.
 - `--json` prints every file as data, with the fields below.
 
 | Field | Holds |
@@ -537,10 +545,13 @@ Options:
 | `replayed` | how many commits it planned |
 | `skipped` | each commit it couldn't plan: `{ commit, message }` |
 | `suites`, `by` | the suites counted, and `durations` or `count` |
+| `narrowers` | `ran`, or `skipped` with `--no-narrowers` |
 | `total` | `{ testRuns, costMs? }`: what the window ran |
-| `files` | each changed file, costliest first: `{ file, changes, testsPerChange, testRuns, costMs?, shareRatio }` |
+| `files` | each changed file, costliest first: `{ file, changes, testsPerChange, testRuns, costMs?, shareRatio, upperBound? }` |
 
-`costMs` is there when it ranks by time.
+`costMs` is there when it ranks by time,
+and `upperBound: true` for a file a skipped narrower would
+have narrowed.
 
 ```sh
 bivium cost --since v2.4.0 --suite e2e --json
@@ -555,6 +566,11 @@ imports by its content, so a replay reads each version of a file once,
 and a warm one reads none.
 A replay of 606 commits of a 2,600-file repository takes 9.7 s warm
 and 11.1 s cold, most of it building and walking each commit's graph.
+A narrower adds what it does per commit: over 80 commits,
+40 of them stylesheet edits, a narrower whose compile takes 100 ms took
+the replay from 121 ms with `--no-narrowers` to 9.25 s compiling both
+trees of each commit, and to 942 ms keeping a compile per tree,
+of 7 distinct ones.
 
 ## Options for every command
 

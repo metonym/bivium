@@ -32,7 +32,14 @@ export const FLAGS: Record<string, readonly string[]> = {
   why: [...COMMON, "--base", "--json", "--format", "--all"],
   check: [...COMMON, "--base", "--max-unknown", "--json", "--all"],
   graph: [...COMMON, "--suite", "--top", "--json"],
-  cost: [...COMMON, "--since", "--suite", "--limit", "--json"],
+  cost: [
+    ...COMMON,
+    "--since",
+    "--suite",
+    "--limit",
+    "--no-narrowers",
+    "--json",
+  ],
 };
 
 const POSITIONAL: Record<string, number> = {

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { join, posix, resolve } from "node:path";
 
@@ -17,7 +18,14 @@ import {
   sealsOf,
 } from "./edits.ts";
 import { BiviumError } from "./errors.ts";
-import { defaultBase, readIfFile, readRevision, type Revision } from "./git.ts";
+import {
+  type BlobIds,
+  defaultBase,
+  readIfFile,
+  readRevision,
+  type Revision,
+} from "./git.ts";
+import { matcher } from "./glob.ts";
 import {
   affectedBy,
   baseBarrelNames,
@@ -37,8 +45,16 @@ import {
 import { extract, type Extraction, formatOf, SCANNED } from "./scan.ts";
 import { type SettingChange, settingChanges } from "./settings.ts";
 import { shardPlan } from "./shards.ts";
+import { byCodeUnit } from "./sorted.ts";
 import { readTsconfigs, type TsConfigs } from "./tsconfig.ts";
-import type { Config, GraphView, PlanOptions, PlanResult } from "./types.ts";
+import type {
+  Config,
+  Globs,
+  GraphView,
+  PlanOptions,
+  PlanResult,
+  Tree,
+} from "./types.ts";
 
 function hasCode(error: unknown, codes: readonly string[]): boolean {
   return (
@@ -125,7 +141,15 @@ interface ComputeOptions {
   // A commit to plan in place of the working tree, and a cache shared by
   // many such plans, which the caller saves.
   replay?: { revision: Revision; cache: ExtractionCache };
+  // `false` to skip the narrowers, so each narrowed change selects what
+  // the graph reaches.
+  narrowers?: boolean;
+  // Each narrower's `cache`, by its name, for a caller that plans many
+  // times in one process. Default: new ones.
+  narrowCaches?: NarrowCaches;
 }
+
+export type NarrowCaches = Map<string, Map<string, unknown>>;
 
 // Reads in flight at once. More don't read faster, and every read started
 // holds its file's text until it's extracted: with all of them started at
@@ -249,6 +273,31 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+// A tree's id for some files hashes their paths and blob ids, so it's the
+// same wherever they are.
+function treeOf(
+  commit: string | undefined,
+  read: Tree["read"],
+  ids: BlobIds,
+): Tree {
+  return {
+    commit,
+    read,
+    oid: ids.oid,
+    id: async (globs: Globs) => {
+      const matches = matcher(globs);
+      const paths = (await ids.paths()).filter(matches).sort(byCodeUnit);
+      const oids = await Promise.all(paths.map(ids.oid));
+      const hash = createHash("sha1");
+      for (const [i, path] of paths.entries()) {
+        const oid = oids[i];
+        if (oid !== undefined) hash.update(`${path}\0${oid}\n`);
+      }
+      return hash.digest("hex");
+    },
+  };
+}
+
 async function runNarrowers(
   root: string,
   revision: Revision,
@@ -257,6 +306,7 @@ async function runNarrowers(
   suites: readonly string[] | undefined,
   packages: PackageDiff | undefined,
   settings: ReadonlyMap<string, SettingChange>,
+  caches: NarrowCaches,
 ): Promise<Narrowed[]> {
   const { relevant } = classify(
     graph,
@@ -273,14 +323,20 @@ async function runNarrowers(
   );
   if (wanted.length === 0) return [];
   const view = graphView(graph, config);
-  const base = {
-    commit: await revision.mergeBase(),
-    read: revision.readBase,
-  };
-  const head = { commit: revision.head, read: revision.readHead };
+  const base = treeOf(
+    await revision.mergeBase(),
+    revision.readBase,
+    revision.baseIds,
+  );
+  const head = treeOf(revision.head, revision.readHead, revision.headIds);
   return Promise.all(
     wanted.map(async (narrower): Promise<Narrowed> => {
       const changed = relevant.filter(narrower.match);
+      let cache = caches.get(narrower.name);
+      if (cache === undefined) {
+        cache = new Map();
+        caches.set(narrower.name, cache);
+      }
       try {
         const result = await narrower.narrow({
           root,
@@ -288,6 +344,7 @@ async function runNarrowers(
           head,
           changed,
           graph: view,
+          cache,
         });
         return { narrower, result };
       } catch (error) {
@@ -306,6 +363,8 @@ export async function computePlan(
     suites,
     mergeBase = false,
     replay,
+    narrowers = true,
+    narrowCaches = new Map(),
   }: ComputeOptions = {},
 ): Promise<Computed> {
   const dir = replay ? undefined : cacheDir(root, cacheOption);
@@ -335,6 +394,7 @@ export async function computePlan(
   // A narrower that may run needs the merge base once the graph is built,
   // which would hold back the call's callback: ask for it now.
   if (
+    narrowers &&
     revision.changed.some((file) =>
       config.narrowers.some((narrower) => narrower.match(file)),
     )
@@ -442,15 +502,18 @@ export async function computePlan(
           }),
         );
 
-  const narrowed = await runNarrowers(
-    root,
-    revision,
-    graph,
-    config,
-    suites,
-    packageDiff,
-    settings,
-  );
+  const narrowed = narrowers
+    ? await runNarrowers(
+        root,
+        revision,
+        graph,
+        config,
+        suites,
+        packageDiff,
+        settings,
+        narrowCaches,
+      )
+    : [];
   const options = {
     barrelNames,
     layout: revision.layout,

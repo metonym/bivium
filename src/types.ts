@@ -49,8 +49,10 @@ export interface SuiteConfig {
    */
   setup?: Globs;
   /**
-   * Files under `root` the runner never reads, such as type-check inputs:
-   * exempt from the orphan rule.
+   * Files the runner never reads, such as type-check inputs. For this
+   * suite they're dead ends: a change to one selects none of its tests,
+   * nor does a change that reaches them only through one, whoever imports
+   * it, a setup file included. Exempt from the orphan rule.
    */
   nonInputs?: Globs;
   /**
@@ -331,6 +333,17 @@ export interface Tree {
   commit: string | undefined;
   /** A file's text in this tree, or `undefined` if it has none. */
   read(path: string): Promise<string | undefined>;
+  /**
+   * A file's git blob id in this tree, or `undefined` if it has none: the
+   * same in every tree where the file has the same content.
+   */
+  oid(path: string): Promise<string | undefined>;
+  /**
+   * An id for the files `globs` match in this tree: the same in every tree
+   * where they have the same paths and content, so it keys work done
+   * on them.
+   */
+  id(globs: Globs): Promise<string>;
 }
 
 /** The working tree's dependency graph, read-only. */
@@ -350,8 +363,11 @@ export interface GraphView<Suite extends string = string> {
   tests(suite: Suite): readonly string[];
 }
 
-/** What a narrower is given. */
-export interface NarrowContext<Suite extends string = string> {
+/** What a narrower is given. `Cached` is what it keeps in `cache`. */
+export interface NarrowContext<
+  Suite extends string = string,
+  Cached = unknown,
+> {
   /** The repository's root directory. */
   root: string;
   /** The merge base, which the working tree is compared with. */
@@ -361,6 +377,13 @@ export interface NarrowContext<Suite extends string = string> {
   /** The changed files the narrower matches. */
   changed: readonly string[];
   graph: GraphView<Suite>;
+  /**
+   * The narrower's own, for the process: what it keeps here, such as a
+   * compile keyed by a tree's `id`, a later call gets back. A `cost`
+   * replay shares it across its commits, where one commit's head is the
+   * next one's base.
+   */
+  cache: Map<string, Cached>;
 }
 
 /**
@@ -381,7 +404,7 @@ export type NarrowResult =
  * coarse walk selects. One that can't decide returns `{ all: reason }`,
  * and one that throws counts as that.
  */
-export interface Narrower<Suite extends string = string> {
+export interface Narrower<Suite extends string = string, Cached = unknown> {
   /** Names it in reasons: `css/: …`. */
   name: string;
   /** The changed files it narrows. */
@@ -390,5 +413,7 @@ export interface Narrower<Suite extends string = string> {
   opaque: Globs;
   /** The suites it narrows. Default: every suite. */
   suites?: readonly Suite[];
-  narrow(context: NarrowContext<Suite>): NarrowResult | Promise<NarrowResult>;
+  narrow(
+    context: NarrowContext<Suite, Cached>,
+  ): NarrowResult | Promise<NarrowResult>;
 }
