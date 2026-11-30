@@ -272,6 +272,52 @@ With a target, the count is the fewest shards whose LPT split keeps the
 slowest within it; no fewer than the total over the target can,
 so the search starts there.
 
+## What `cost` counts
+
+`bivium cost` replays a window of history through the selection `plan`
+makes, and charges each selected test to the changed files that
+reach it.
+
+The window is the current branch's first-parent history,
+from `HEAD` back to the `--since` revision,
+or to the first commit older than its date.
+The walk stops at that first older commit,
+so history imported with its old dates ends the window.
+A merge is planned against its first parent, as a push of it is;
+a repository's first commit has no parent, and isn't planned.
+Uncommitted changes aren't in the window.
+
+Each commit is planned as `plan` plans it checked out,
+against its parent, with the config it had.
+A config whose text differs from the working tree's is loaded from git,
+its relative imports from the working tree.
+A [narrower](api.md#narrowers) gets the commit as `head`:
+`head.commit` names it, and `head.read` reads it.
+One that reads files from `root` itself reads the working tree instead.
+
+A selected test is charged to the changed files whose plan alone,
+on that commit's graph, selects it, in equal parts when several do.
+Equal parts keep each commit's charges adding up to the tests it ran,
+so a file's share is a share of one total;
+full credit to each file would count a test once per file that reaches
+it, and a commit of ten files would weigh ten times its run.
+`tests/change` still counts a test whole for each file it reaches,
+so it says how many tests a change to the file reached.
+Two rules cover what no single file explains:
+
+- a full run is charged to the files that caused it:
+  the config, a `wiring` file, a file outside the roots;
+- a test that only several changes together reach is charged to every
+  changed file that could reach a test.
+
+A test weighs its duration in today's timings file,
+the median of its suite's recorded tests when it has none,
+and at least 1 ms, as a [shard](#shards) estimate does;
+or 1 run, when a suite counted has no durations.
+An edit to comments alone, or one that only appends exports,
+selects what `plan` selects for it, often no test,
+and then costs nothing.
+
 ## Not supported
 
 What bivium leaves to other tools, and what to use instead:
@@ -287,6 +333,7 @@ What bivium leaves to other tools, and what to use instead:
 | follow an import it can't read | the file counts as depending on every change, so its tests always run |
 | see code read its own source at run time (`fn.toString()`, a stack trace's line numbers) | name the file in the test's `@reads`, so an edit to its comments selects the test |
 | build or cache outputs | Nx, Turborepo, or Bazel, which skip whole projects |
+| replay history with today's config | `cost` plans each commit with the config it had: `--since` a config change's commit shows what it saves, once commits follow it |
 
 ## Compared with
 

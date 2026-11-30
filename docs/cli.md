@@ -9,7 +9,7 @@ bivium run --suite unit               # run the unit suite's selection
 bivium why tests/Button.test.ts       # how a change reaches this test
 ```
 
-It has six commands:
+It has seven commands:
 
 | Command | What it answers |
 | --- | --- |
@@ -19,6 +19,7 @@ It has six commands:
 | [`why`](#why) | how a change reaches one test, edge by edge |
 | [`check`](#check) | what makes plans wider than they need to be |
 | [`graph`](#graph) | which files reach the most tests |
+| [`cost`](#cost) | which files' edits ran the most tests, over recent history |
 
 ## plan
 
@@ -461,6 +462,100 @@ Options:
 bivium graph --suite e2e --top 5
 ```
 
+## cost
+
+`cost` replays recent commits through `plan` and ranks the files they
+changed by the tests those changes selected.
+
+```sh
+bivium cost [--since <date|rev>] [--suite <name>] [--limit <n>] [--json]
+```
+
+Each commit in the window is planned against its first parent,
+as a push of it is, with the config the commit had:
+the same selection `plan` makes, narrowers
+and
+[edits only some files can see](how-it-works.md#edits-only-some-files-can-see)
+included.
+Nothing runs.
+Each selected test is credited to the changed files that reach it,
+split equally when several
+do ([what `cost` counts](how-it-works.md#what-cost-counts)).
+[Tuning a plan](tuning.md#edits-worth-narrowing) uses the ranking.
+
+On a terminal, a verdict leads: the file that cost the most, its share,
+and the total.
+A gray line says the window, how many commits it replayed and skipped,
+and whether it ranked by recorded durations or by test count.
+Then a table ranks the files:
+
+```console
+$ bunx bivium cost
+src/utils/format.ts leads at 57% of 37.8 s of tests over 11 commits
+since 2026-10-31 · 11 commits replayed · by recorded durations
+
+  file                     changes  tests/change    time  share
+  src/utils/format.ts            3           7.3  21.6 s    57%
+  src/components/chart.ts        1           4.0  6.20 s    16%
+  src/components/table.ts        3           4.0  3.72 s    10%
+  src/utils/uid.ts               1           3.0  3.36 s     9%
+  src/components/modal.ts        1           1.0  2.90 s     8%
+
+✓ Replayed 11 of 11 commits · 82 ms
+```
+
+| Column | Means |
+| --- | --- |
+| `changes` | the replayed commits that changed the file |
+| `tests/change` | the tests each of those changes reached, on average, a test another changed file also reached counted whole |
+| `time` or `runs` | its part of the tests run: recorded time, or test runs |
+| `share` | that part, of the window's total |
+
+It ranks by time when every suite it counts has a
+[timings file](config.md#shards-and-timings) with durations in it,
+and by test runs otherwise, since seconds and counts don't add;
+the gray line names the suites with none.
+A file whose changes selected no test isn't listed; `--json` has it.
+Piped, or for a coding agent, the paths are whole,
+and the last line has no `✓`.
+
+Options:
+
+- `--since <when>` starts the window after a revision,
+  or at a date git reads, as `2026-09-01` or `"2 weeks ago"`.
+  Default: 30 days ago.
+- `--suite <name>` counts only this suite's tests.
+  Default: every suite.
+- `--limit <n>` sets how many files to list, 0 for all.
+  Default: 20.
+- `--json` prints every file as data, with the fields below.
+
+| Field | Holds |
+| --- | --- |
+| `ok` | `true`; a failure exits 2 with `error` instead |
+| `window` | `{ since, after?, revision?, commits }`: `--since` as given, the date or the commit it resolved to, and the commits in the window |
+| `replayed` | how many commits it planned |
+| `skipped` | each commit it couldn't plan: `{ commit, message }` |
+| `suites`, `by` | the suites counted, and `durations` or `count` |
+| `total` | `{ testRuns, costMs? }`: what the window ran |
+| `files` | each changed file, costliest first: `{ file, changes, testsPerChange, testRuns, costMs?, shareRatio }` |
+
+`costMs` is there when it ranks by time.
+
+```sh
+bivium cost --since v2.4.0 --suite e2e --json
+```
+
+A commit whose config doesn't load is skipped, and counted,
+with the config's error; so is one with no config.
+The history comes from two git calls for the whole window,
+and each file from git's objects, never the working tree.
+The [extraction cache](config.md#plans-and-the-cache) keeps a file's
+imports by its content, so a replay reads each version of a file once,
+and a warm one reads none.
+A replay of 606 commits of a 2,600-file repository takes 9.7 s warm
+and 11.1 s cold, most of it building and walking each commit's graph.
+
 ## Options for every command
 
 These work with every command, before or after it:
@@ -540,6 +635,8 @@ Each command has a JSON form that answers one question:
   then each node with a `fix`.
 - `bivium record <suite> <report…> --json` gives a `summary` of what it
   recorded, and the `unmatched` paths it left out.
+- `bivium cost --json` gives each changed file's `testRuns`
+  and `shareRatio` over the window, costliest first.
 
 Read the exit status first: 0 done, 1 `check` found problems,
 2 an error.

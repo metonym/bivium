@@ -100,6 +100,7 @@ walk without it selects.
 - `root`, the repository;
 - `base` and `head`, the merge base and the working tree,
   each with `commit` and `read(path)`;
+  in a [`cost`](cli.md#cost) replay, the parent and the commit;
 - `changed`, the matched files;
 - `graph`, read-only: `nodes()`, `importers(node)`, `dependents(nodes)`,
   and `tests(suite)`.

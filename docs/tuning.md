@@ -212,6 +212,47 @@ glob outside `roots`: a change to a match runs everything · 1 glob in 1 file
 A match that's ignored, a `self` file or a suite's `wiring` doesn't
 count: a change to it already does what the config says.
 
+## Edits worth narrowing
+
+`check` lists what can widen a plan;
+`bivium cost` says which widenings your history paid for.
+It replays recent commits through `plan` and ranks the files they
+changed by the tests those changes ran:
+
+```console
+$ bunx bivium cost
+src/utils/format.ts leads at 57% of 37.8 s of tests over 11 commits
+since 2026-10-31 · 11 commits replayed · by recorded durations
+
+  file                     changes  tests/change    time  share
+  src/utils/format.ts            3           7.3  21.6 s    57%
+  src/components/chart.ts        1           4.0  6.20 s    16%
+  src/components/table.ts        3           4.0  3.72 s    10%
+  src/utils/uid.ts               1           3.0  3.36 s     9%
+  src/components/modal.ts        1           1.0  2.90 s     8%
+
+✓ Replayed 11 of 11 commits · 82 ms
+```
+
+A row is costly when its file changes often (`changes`),
+or reaches many tests when it does (`tests/change`).
+Start at the top: tuning the first few rows saves the most.
+`bivium why <test> <file> --format chain` shows how the file reaches one
+of its tests.
+
+| The top row is… | Try |
+|:---|:---|
+| a file outside `roots`, or one no test reaches, running everything | `ignore` it if no test can observe it; `nonInputs` if only another tool reads it; `wiring` to run only its suite |
+| a lockfile or `package.json`, with a package no test imports | `inert` for a linter or formatter, `loadedByName` for what tests load by name ([Packages](config.md#packages-and-lockfiles)) |
+| a hub many tests import, such as a barrel or a shared util | import the file itself rather than the barrel, or split the module, so each change reaches only its importers |
+| a stylesheet, or another input of a generated file every page loads | a [narrower](api.md#narrowers) |
+| a fixture or snapshot many tests read | `reads` scoped to the tests that read it |
+
+`cost` plans each commit with the config it had,
+so a fix shows in the ranking from its commit on.
+A change to the config runs every suite in full,
+so the config's own row counts those runs too.
+
 ## Related
 
 - [Config](config.md): every key named here
