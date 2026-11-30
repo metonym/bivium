@@ -145,6 +145,48 @@ The plan job runs before any install, so its cache is `.bivium/cache`.
 bivium writes a `.gitignore` there, so the cache never shows up as
 a change.
 
+## A push to the default branch
+
+A pull request plans against its merge base.
+A push to the default branch has no branch to compare,
+and planning it against `origin/main` selects nothing.
+Plan it against the last commit whose run of this workflow passed:
+the tests its changes reach run, and so does any test that failed since,
+whose inputs a later push didn't touch.
+`github.event.before`, the commit before the push, would miss that test,
+and the branch would stay red without it running.
+
+```yaml
+  plan:
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      # …checkout with history, as above
+      - id: base
+        # The newest commit whose run of this workflow passed on main;
+        # with none yet, the first commit, so every suite runs.
+        run: |
+          sha=$(gh run list --workflow "$WORKFLOW" --branch main \
+            --status success --limit 1 --json headSha --jq '.[0].headSha')
+          echo "sha=${sha:-$(git rev-list --max-parents=0 HEAD | tail -n 1)}" >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW: ${{ github.workflow }}
+      - id: plan
+        run: bunx --bun bivium plan "$BASE" --github
+        env:
+          BASE: ${{ github.event_name == 'push' && steps.base.outputs.sha || 'origin/main' }}
+```
+
+`actions: read` lets the token list the workflow's runs.
+On a run of green pushes, each plans against the one before it,
+so a push runs only what it changed;
+on one repository's 53 pushes in a row,
+that was 22 to 27% of a full run's unit test time
+and 34 to 39% of its end-to-end time.
+A push after a red one reruns both pushes' changes.
+
 ## Shards
 
 A suite with [`shards`](config.md#shards-and-timings) gets its selection
@@ -159,6 +201,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      actions: read
     outputs:
       unit-matrix: ${{ steps.plan.outputs.unit-matrix }}
       unit-shards: ${{ steps.plan.outputs.unit-shards }}
@@ -173,12 +216,13 @@ jobs:
           path: .bivium/timings
           key: bivium-timings-${{ github.run_id }}
           restore-keys: bivium-timings-
+      # …the base step from "A push to the default branch"
       - id: plan
-        # A push to master plans its own changes, so it runs, and records,
-        # the tests they reach.
+        # A push plans against the last green commit, so it runs, and
+        # records, the tests its changes reach.
         run: bunx --bun bivium plan "$BASE" --github
         env:
-          BASE: ${{ github.event_name == 'push' && github.event.before || 'origin/master' }}
+          BASE: ${{ github.event_name == 'push' && steps.base.outputs.sha || 'origin/master' }}
   unit:
     needs: plan
     if: needs.plan.outputs.unit-shards != '0'
