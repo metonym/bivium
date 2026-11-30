@@ -118,14 +118,18 @@ interface Timed {
 }
 
 // Longest first; equal durations by path, so the same input always gives
-// the same order.
+// the same order. A file costs at least 1 ms: at 0, every file would
+// land on the first shard and leave the rest empty.
 function timedLongestFirst(
   files: readonly string[],
   recorded: ReadonlyMap<string, number>,
   medianMs: number,
 ): Timed[] {
   return files
-    .map((file) => ({ file, ms: recorded.get(file) ?? medianMs }))
+    .map((file) => ({
+      file,
+      ms: Math.max(1, recorded.get(file) ?? medianMs),
+    }))
     .sort((a, b) => b.ms - a.ms || byCodeUnit(a.file, b.file));
 }
 
