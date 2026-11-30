@@ -663,7 +663,7 @@ export function checkConfig(value: unknown): Config {
   };
 }
 
-const CONFIG_FILES = [
+export const CONFIG_FILES: readonly string[] = [
   "bivium.config.ts",
   "bivium.config.mts",
   "bivium.config.mjs",
@@ -705,6 +705,15 @@ export async function loadConfig(
   }
   const inside = relative(root, file);
   const shown = inside.startsWith("..") || isAbsolute(inside) ? file : inside;
+  return await loadConfigFile(file, shown);
+}
+
+// Apart from finding the file, since `cost` loads a commit's config from
+// a copy, named as the file it copies.
+export async function loadConfigFile(
+  file: string,
+  shown: string,
+): Promise<LoadedConfig> {
   // Each error names the file, since --config or a parent's config may not
   // be the one the caller had in mind, and a parse error names none.
   const named = (code: BiviumErrorCode, error: unknown) => {

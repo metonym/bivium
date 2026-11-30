@@ -91,6 +91,10 @@ export async function main(argv: string[], io: Io = PIPED): Promise<number> {
       const { recordCommand } = await import("./record.ts");
       return await recordCommand(args, out);
     }
+    if (command === "cost") {
+      const { costCommand } = await import("./cost.ts");
+      return await costCommand(args, out);
+    }
     const { graphCommand, inspect, runCommand } = await import("./commands.ts");
     if (command === "why" || command === "check")
       return await inspect(command, args, out);

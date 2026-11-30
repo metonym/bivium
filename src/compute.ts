@@ -1,4 +1,4 @@
-import { readFile, stat } from "node:fs/promises";
+import { stat } from "node:fs/promises";
 import { join, posix, resolve } from "node:path";
 
 import { cacheDir, ExtractionCache } from "./cache.ts";
@@ -17,7 +17,7 @@ import {
   sealsOf,
 } from "./edits.ts";
 import { BiviumError } from "./errors.ts";
-import { defaultBase, readRevision, type Revision } from "./git.ts";
+import { defaultBase, readIfFile, readRevision, type Revision } from "./git.ts";
 import {
   affectedBy,
   baseBarrelNames,
@@ -47,18 +47,6 @@ function hasCode(error: unknown, codes: readonly string[]): boolean {
     typeof error.code === "string" &&
     codes.includes(error.code)
   );
-}
-
-// invariant: the index can list a file the working tree deleted, or a
-// directory where a submodule's checkout is missing, so ENOENT and EISDIR
-// mean "not a file" rather than an error.
-async function readIfFile(path: string): Promise<string | undefined> {
-  try {
-    return await readFile(path, "utf-8");
-  } catch (error) {
-    if (hasCode(error, ["ENOENT", "EISDIR"])) return undefined;
-    throw error;
-  }
 }
 
 // perf: reading in parallel takes 1/3 of the time on a warm disk and
@@ -119,6 +107,9 @@ export interface Computed {
   // Files the lexer couldn't read, which the regex extractor read instead.
   fallbacks: Map<string, string>;
   extracted: { cached: number; read: number };
+  // The plan for only some of the changes, on the same graph: what each
+  // changed file selects alone.
+  planFor: (changed: readonly string[]) => Plan;
 }
 
 interface ComputeOptions {
@@ -131,6 +122,9 @@ interface ComputeOptions {
   // The caller will ask for the merge base: find it alongside git's other
   // calls rather than on first use.
   mergeBase?: boolean;
+  // A commit to plan in place of the working tree, and a cache shared by
+  // many such plans, which the caller saves.
+  replay?: { revision: Revision; cache: ExtractionCache };
 }
 
 // Reads in flight at once. More don't read faster, and every read started
@@ -183,7 +177,7 @@ export async function extractRevision(
   const tasks: (() => Promise<void>)[] = [];
   let cached = 0;
   const read = async (file: string) => {
-    const text = await readIfFile(join(root, file));
+    const text = await revision.readHead(file);
     if (text === undefined) missing.add(file);
     return text;
   };
@@ -283,10 +277,7 @@ async function runNarrowers(
     commit: await revision.mergeBase(),
     read: revision.readBase,
   };
-  const head = {
-    commit: undefined,
-    read: (path: string) => readIfFile(join(root, path)),
-  };
+  const head = { commit: revision.head, read: revision.readHead };
   return Promise.all(
     wanted.map(async (narrower): Promise<Narrowed> => {
       const changed = relevant.filter(narrower.match);
@@ -314,17 +305,19 @@ export async function computePlan(
     cache: cacheOption = config.cache,
     suites,
     mergeBase = false,
+    replay,
   }: ComputeOptions = {},
 ): Promise<Computed> {
-  const dir = cacheDir(root, cacheOption);
-  const [revision, rootJson, cache] = await Promise.all([
-    readRevision(root, base, config.roots, {
-      blobs: dir !== undefined,
-      mergeBase,
-    }),
-    readFile(join(root, "package.json"), "utf-8").catch(() => undefined),
-    ExtractionCache.open(dir),
+  const dir = replay ? undefined : cacheDir(root, cacheOption);
+  const [revision, cache] = await Promise.all([
+    replay?.revision ??
+      readRevision(root, base, config.roots, {
+        blobs: dir !== undefined,
+        mergeBase,
+      }),
+    replay?.cache ?? ExtractionCache.open(dir),
   ]);
+  const rootJson = revision.readHead("package.json").catch(() => undefined);
   // A changed script that wasn't added or deleted, and whose hunks only
   // add lines or touch lines a comment could hold, may narrow what it
   // seeds (`edits.ts`). Its base version comes from its hunks, so it needs
@@ -337,7 +330,7 @@ export async function computePlan(
   );
   // A failed read narrows nothing, so its files stay whole changes.
   const editPending = Promise.all(
-    editable.map((file) => readIfFile(join(root, file))),
+    editable.map((file) => revision.readHead(file)),
   ).catch(() => []);
   // A narrower that may run needs the merge base once the graph is built,
   // which would hold back the call's callback: ask for it now.
@@ -357,7 +350,7 @@ export async function computePlan(
       listed ??= new Set(revision.listed);
       if (!listed.has(file)) return;
     }
-    return readIfFile(join(root, file));
+    return revision.readHead(file);
   };
   const [{ files, extractions, manifests, extracted }, ts, packageDiff] =
     await Promise.all([
@@ -373,7 +366,7 @@ export async function computePlan(
         revision.changed,
         revision.listed,
         revision.readBase,
-        (path) => readIfFile(join(root, path)),
+        revision.readHead,
       ),
     ]);
   const { tsconfigs } = ts;
@@ -383,13 +376,15 @@ export async function computePlan(
       .filter((file) => config.isBarrel(file) && extractions.get(file)?.barrel)
       .map((file) => [file, revision.readBase(file)] as const),
   );
-  const packages = collectPackages(rootJson, manifests);
+  const packages = collectPackages(await rootJson, manifests);
   const graph = graphFrom(files, extractions, {
     config,
     packages,
     tsconfigs,
   });
-  const saved = cache.save();
+  // A replay shares one cache across its commits, and a save per commit
+  // would write the whole file each time, so its caller saves it once.
+  const saved = replay ? Promise.resolve() : cache.save();
   const settings = await settingChanges({
     changed: revision.changed,
     files,
@@ -397,7 +392,7 @@ export async function computePlan(
     packages: packages.keys(),
     accounted: new Set(packageDiff?.files.keys()),
     base: revision.readBase,
-    head: (path) => readIfFile(join(root, path)),
+    head: revision.readHead,
   });
 
   const moved = await Promise.all(
@@ -456,7 +451,7 @@ export async function computePlan(
     packageDiff,
     settings,
   );
-  const planned = planTests(graph, revision.changed, config, {
+  const options = {
     barrelNames,
     layout: revision.layout,
     narrowed,
@@ -464,7 +459,20 @@ export async function computePlan(
     settings,
     edits,
     ...(seals && { seals }),
-  });
+  };
+  const planned = planTests(graph, revision.changed, config, options);
+  // A file alone seeds only its own barrel names, and runs only the
+  // narrowers that match it.
+  const planFor = (changed: readonly string[]): Plan => {
+    const only = new Set(changed);
+    return planTests(graph, [...changed], config, {
+      ...options,
+      barrelNames: barrelNames.filter((name) =>
+        only.has(name.slice(0, name.lastIndexOf("#"))),
+      ),
+      narrowed: narrowed.filter(({ narrower }) => changed.some(narrower.match)),
+    });
+  };
   await saved;
   return {
     plan: planned,
@@ -484,6 +492,7 @@ export async function computePlan(
       ),
     ),
     extracted,
+    planFor,
   };
 }
 

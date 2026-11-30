@@ -13,7 +13,7 @@ interface GitResult {
 }
 
 // Runs git without blocking, so independent calls overlap.
-function git(cwd: string, ...args: string[]): Promise<GitResult> {
+export function git(cwd: string, ...args: string[]): Promise<GitResult> {
   return new Promise((resolve, reject) => {
     const child = spawn("git", args, { cwd });
     const chunks: Buffer[] = [];
@@ -31,7 +31,10 @@ function git(cwd: string, ...args: string[]): Promise<GitResult> {
   });
 }
 
-async function gitOrThrow(cwd: string, ...args: string[]): Promise<string> {
+export async function gitOrThrow(
+  cwd: string,
+  ...args: string[]
+): Promise<string> {
   const result = await git(cwd, ...args);
   if (result.status !== 0) {
     // git's own words say what's wrong (not a repository, a bad object),
@@ -45,7 +48,7 @@ async function gitOrThrow(cwd: string, ...args: string[]): Promise<string> {
   return result.stdout;
 }
 
-function lines(output: string): string[] {
+export function lines(output: string): string[] {
   return output.split("\n").filter(Boolean);
 }
 
@@ -81,6 +84,31 @@ export interface Revision {
   blobs: Map<string, string>;
   // Tracked files the working tree has, unread: `blobs` plus leaves.
   present: Set<string>;
+  // The commit planned, or `undefined` for the working tree.
+  head: string | undefined;
+  // A file's content in what's planned, or `undefined` if it has none.
+  readHead: (path: string) => Promise<string | undefined>;
+}
+
+function hasCode(error: unknown, codes: readonly string[]): boolean {
+  return (
+    error instanceof Error &&
+    "code" in error &&
+    typeof error.code === "string" &&
+    codes.includes(error.code)
+  );
+}
+
+// invariant: the index can list a file the working tree deleted, or a
+// directory where a submodule's checkout is missing, so ENOENT and EISDIR
+// mean "not a file" rather than an error.
+export async function readIfFile(path: string): Promise<string | undefined> {
+  try {
+    return await readFile(path, "utf-8");
+  } catch (error) {
+    if (hasCode(error, ["ENOENT", "EISDIR"])) return undefined;
+    throw error;
+  }
 }
 
 // spec: `ls-files -s -v -o`: `<tag> <mode> <oid> <stage>\t<path>` per
@@ -94,7 +122,7 @@ const RAW_ENTRY = /^:(\d{6}) \d{6} ([0-9a-f]+) [0-9a-f]+ ([A-Z])\d*\t(.*)$/;
 
 // The patch the diff prints after its raw lines: no context, and in
 // git's own format, since the user's config must not change how it reads.
-const PATCH = [
+export const PATCH: readonly string[] = [
   "-p",
   "-U0",
   "--no-color",
@@ -124,7 +152,7 @@ export interface Hunk {
 // The raw lines, then each file's hunks by its `+++ b/` path. A line
 // inside a hunk always starts with `-`, `+` or `\`, so no content line is
 // read as a header.
-function parseDiff(output: string): {
+export function parseDiff(output: string): {
   raw: string[];
   hunks: Map<string, Hunk[]>;
 } {
@@ -177,6 +205,38 @@ function parseDiff(output: string): {
     }
   }
   return { raw, hunks };
+}
+
+interface Changes {
+  // The changed paths, in the diff's order.
+  diffed: string[];
+  // The paths added or deleted.
+  layout: Set<string>;
+  // Each changed path's blob at the merge base, `undefined` for one added
+  // since. A conflicted path's line (`U`) or a submodule's names no blob.
+  before: Map<string, string | undefined>;
+}
+
+export function changesOf(raw: readonly string[]): Changes {
+  const changes: Changes = { diffed: [], layout: new Set(), before: new Map() };
+  for (const line of raw) {
+    const [, mode, oid, status, path] = RAW_ENTRY.exec(line) ?? [];
+    if (
+      mode === undefined ||
+      oid === undefined ||
+      status === undefined ||
+      path === undefined
+    ) {
+      throw new Error(`git diff: unexpected line ${line}`);
+    }
+    changes.diffed.push(path);
+    if (status === "A" || status === "D") changes.layout.add(path);
+    if (status === "A") changes.before.set(path, undefined);
+    else if ("MTD".includes(status) && mode !== "160000") {
+      changes.before.set(path, oid);
+    }
+  }
+  return changes;
 }
 
 // Why the diffs against `base` failed, when the clone lacks what they
@@ -261,29 +321,9 @@ export async function readRevision(
   for (const line of entries) {
     if (line.startsWith("? ")) untracked.push(line.slice(2));
   }
-  // Each changed path's blob at the merge base, `undefined` for one added
-  // since. A conflicted path's line (`U`) or a submodule's names no blob.
-  const before = new Map<string, string | undefined>();
-  const diffed: string[] = [];
-  const layout = new Set(untracked);
   const { raw, hunks } = parseDiff(diff);
-  for (const line of raw) {
-    const [, mode, oid, status, path] = RAW_ENTRY.exec(line) ?? [];
-    if (
-      mode === undefined ||
-      oid === undefined ||
-      status === undefined ||
-      path === undefined
-    ) {
-      throw new Error(`git diff: unexpected line ${line}`);
-    }
-    diffed.push(path);
-    if (status === "A" || status === "D") layout.add(path);
-    if (status === "A") before.set(path, undefined);
-    else if ("MTD".includes(status) && mode !== "160000") {
-      before.set(path, oid);
-    }
-  }
+  const { diffed, layout, before } = changesOf(raw);
+  for (const path of untracked) layout.add(path);
   // Reads are shared, since the package diff and the setting files can
   // both want a changed `package.json`.
   const reads = new Map<string, Promise<string | undefined>>();
@@ -356,6 +396,8 @@ export async function readRevision(
     hunks,
     blobs: oids,
     present,
+    head: undefined,
+    readHead: (path) => readIfFile(join(cwd, path)),
   };
 }
 

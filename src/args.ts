@@ -19,6 +19,8 @@ const VALUED = new Set([
   "--format",
   "--max-unknown",
   "--top",
+  "--since",
+  "--limit",
 ]);
 
 const COMMON = ["--config", "--cwd", "--no-cache", "--color", "--no-color"];
@@ -30,6 +32,7 @@ export const FLAGS: Record<string, readonly string[]> = {
   why: [...COMMON, "--base", "--json", "--format", "--all"],
   check: [...COMMON, "--base", "--max-unknown", "--json", "--all"],
   graph: [...COMMON, "--suite", "--top", "--json"],
+  cost: [...COMMON, "--since", "--suite", "--limit", "--json"],
 };
 
 const POSITIONAL: Record<string, number> = {
@@ -40,6 +43,7 @@ const POSITIONAL: Record<string, number> = {
   why: 2,
   check: 0,
   graph: 0,
+  cost: 0,
 };
 
 export interface Args {

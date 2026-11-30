@@ -35,6 +35,7 @@ ${row(p, "record <suite> <report…>", "merge a run's reports into the suite's t
 ${row(p, "why <test> [file]", "the chain from a change, or a file, to a test")}
 ${row(p, "check", "what the graph can't read, and dead globs")}
 ${row(p, "graph", "each file's test fan-in, and the graph")}
+${row(p, "cost", "which files' edits ran the most tests, from history")}
 
   base defaults to the config's base, else the upstream default branch.
   Options go before or after the command, as --flag value or --flag=value.
@@ -44,7 +45,7 @@ ${p.bold("Options")}
 ${row(p, "--config <file>", "the config file", "bivium.config.{ts,mts,mjs,js,json}")}
 ${row(p, "--cwd <dir>", "the repository", "the current directory")}
 ${row(p, "--no-cache", "read every file; skip the extraction cache")}
-${row(p, "--json", "plan, record, why, check, graph: print JSON")}
+${row(p, "--json", "plan, record, why, check, graph, cost: print JSON")}
 ${row(p, "--color, --no-color", "force color on or off", "on in a terminal")}
 ${row(p, "-h, --help", "this help")}
 ${row(p, "-v, --version", "the version")}
@@ -65,12 +66,17 @@ ${row(p, "--max-unknown <n>", "fail past n unknown files that reach a test")}
 ${p.bold("  graph")}
 ${row(p, "--suite <name>", "only this suite", "every suite")}
 ${row(p, "--top <n>", "files to list per suite", "10")}
+${p.bold("  cost")}
+${row(p, "--since <when>", "a date git reads, or a revision", "30 days ago")}
+${row(p, "--suite <name>", "only this suite's tests", "every suite")}
+${row(p, "--limit <n>", "files to list, 0 for all", "20")}
 
 ${p.bold("Examples")}
 ${example(p, "the tests this branch needs, as data", "bivium plan origin/main --json")}
 ${example(p, "how a change to a file reaches a test", "bivium why tests/Button.test.ts src/Button.svelte --format chain")}
 ${example(p, "fail CI when a file bivium can't follow reaches a test", "bivium check --max-unknown 0")}
 ${example(p, "record each shard's durations for the next split", "bivium record e2e shards/*/report.json")}
+${example(p, "the files whose edits ran the most tests this quarter", "bivium cost --since 2026-09-01")}
 
 ${p.bold("For agents")}
   Run with --json; read ok and summary. Exit 0 done, 1 check found
