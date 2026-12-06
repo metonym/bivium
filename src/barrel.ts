@@ -19,8 +19,20 @@ const STAR_EXPORT =
 const BARREL_FILE = /\.[cm]?[jt]sx?$/;
 const ONLY_SEPARATORS = /^[\s;]*$/;
 // A barrel's first statement, after any comments, must be an export:
-// most modules fail this test before the full parse runs.
-const STARTS_WITH_EXPORT = /^(?:\s+|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*export\b/;
+// most modules fail this test before the full parse runs. The comments
+// and space before it are matched on their own, by a regex that can't
+// fail: as one regex that failed at a later `const`, it tried every way
+// to split them, which doubled with each blank line and hung on a long
+// license header.
+const LEADING_TRIVIA = /(?:\s+|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*/y;
+const EXPORT_KEYWORD = /export\b/y;
+
+function startsWithExport(source: string): boolean {
+  LEADING_TRIVIA.lastIndex = 0;
+  LEADING_TRIVIA.test(source);
+  EXPORT_KEYWORD.lastIndex = LEADING_TRIVIA.lastIndex;
+  return EXPORT_KEYWORD.test(source);
+}
 
 export function parseBarrel(path: string, source: string): Barrel | undefined {
   return BARREL_FILE.test(path) ? parseReExports(source) : undefined;
@@ -29,7 +41,7 @@ export function parseBarrel(path: string, source: string): Barrel | undefined {
 // Only for a caller that already knows the file is a script:
 // it skips `parseBarrel`'s extension test.
 export function parseReExports(source: string): Barrel | undefined {
-  if (!STARTS_WITH_EXPORT.test(source)) return undefined;
+  if (!startsWithExport(source)) return undefined;
   const code = source.replace(COMMENTS, "");
   const barrel: Barrel = { names: new Map(), stars: [] };
   let rest = code.replace(NAMED_EXPORT, (_, list: string, from: string) => {

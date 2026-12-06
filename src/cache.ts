@@ -22,7 +22,7 @@ import type { ImportRef } from "./syntax.ts";
 // Bump on any change to what `extract` returns for some input (lexer, host
 // formats, regex fallback, barrel parsing); a test fails until
 // it's bumped.
-export const SCANNER_VERSION = 10;
+export const SCANNER_VERSION = 11;
 const MAGIC = "bivium-extractions";
 const FILE = "extractions.json";
 
