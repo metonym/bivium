@@ -159,11 +159,11 @@ interface ComputeOptions {
 export type NarrowCaches = Map<string, Map<string, unknown>>;
 
 // A link to a file counts, since `stat` follows links.
-async function isFile(path: string): Promise<boolean> {
+async function readKind(path: string): Promise<"file" | "other" | "missing"> {
   try {
-    return (await stat(path)).isFile();
+    return (await stat(path)).isFile() ? "file" : "other";
   } catch (error) {
-    if (hasCode(error, ["ENOENT", "ENOTDIR"])) return false;
+    if (hasCode(error, ["ENOENT", "ENOTDIR"])) return "missing";
     throw error;
   }
 }
@@ -219,8 +219,8 @@ export async function extractRevision(
       );
     } else if (!revision.present.has(file)) {
       tasks.push(() =>
-        isFile(join(root, file)).then((found) => {
-          if (!found) missing.add(file);
+        readKind(join(root, file)).then((kind) => {
+          if (kind !== "file") missing.add(file);
         }),
       );
     }

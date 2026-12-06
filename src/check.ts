@@ -164,8 +164,9 @@ export function fixFor(cause: string): string {
   return "see the cause";
 }
 
-function isFile(path: string): boolean {
-  return statSync(path, { throwIfNoEntry: false })?.isFile() ?? false;
+function readKind(path: string): "file" | "other" | "missing" {
+  const stats = statSync(path, { throwIfNoEntry: false });
+  return stats === undefined ? "missing" : stats.isFile() ? "file" : "other";
 }
 
 // Cut at the first dot, so `u.d.ts` and `u.js` share a stem and count
@@ -218,7 +219,9 @@ function nearMisses(
     if (outside !== undefined) {
       return `${outside} exists, but outside \`roots\`: add it to \`roots\``;
     }
-    const unlisted = tried.find((path) => isFile(join(root, path)));
+    const unlisted = tried.find(
+      (path) => readKind(join(root, path)) === "file",
+    );
     if (unlisted !== undefined && !listedSet.has(unlisted)) {
       return `${unlisted} exists, but git doesn't list it (ignored?): if a build writes it, name it in \`edges\` with its inputs`;
     }
