@@ -67,11 +67,12 @@ function hasCode(error: unknown, codes: readonly string[]): boolean {
   );
 }
 
-// perf: reading in parallel takes 1/3 of the time on a warm disk and
-// 1/10 on a cold one. Every text is kept, so the heap gives no reason to
-// read fewer at once: 256 at a time reads a repository's 4,500 files
-// as fast as all at once, where 64 took 8% longer. A file the index
-// lists but the working tree deleted is left out.
+// perf[read sources]: reading in parallel takes a fifth of the time on
+// a warm disk (46.5 against 227 ms for 5,883 files) and a tenth on a
+// cold one. Every text is kept, so the heap gives no reason to read
+// fewer at once: 256 at a time reads as fast as all at once, where 64
+// took 8% longer on a repository's 4,500 files. A file the index lists
+// but the working tree deleted is left out.
 const SOURCE_READS_IN_FLIGHT = 256;
 
 export async function readSources(
@@ -479,8 +480,9 @@ export async function computePlan(
     // A file the lexer couldn't read is one the regex read for the graph.
     if (before === undefined || after === undefined || !extraction) continue;
     if (extraction.fallback !== undefined) continue;
-    // perf: a barrel's edit already narrows, by the names that moved, so
-    // it isn't read again: 1 ms a plan for the bench's 35 KB barrel.
+    // perf[plan, util and barrel changed]: a barrel's edit already
+    // narrows, by the names that moved, so it isn't read again: 1 ms a
+    // plan for the bench's 35 KB barrel.
     if (extraction.barrel) continue;
     const edit = scriptEdit(file, before, after);
     if (edit.runtime || edit.types) edits.set(file, edit);

@@ -2,9 +2,9 @@
 import { environment } from "./env.ts";
 import { type Io, main } from "./main.ts";
 
-// perf: getters, since reading process.stdout or process.stderr sets the
-// stream up, 3.5 ms on Bun 1.4.6: a start that only prints the version
-// never pays it.
+// perf[start: reading process.stdout]: getters, since reading
+// process.stdout or process.stderr sets the stream up, 5.5 ms on Bun
+// 1.4.6: a start that only prints the version never pays it.
 const io: Io = {
   get stdout() {
     return process.stdout.isTTY === true;

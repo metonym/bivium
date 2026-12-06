@@ -59,7 +59,7 @@ function mayBeComment(line: string): boolean {
 
 // Whether an edit with these hunks may narrow: each hunk only adds lines,
 // as added exports do, or only removes and adds lines a comment could
-// hold. perf: it only ever rejects, and saves reading and lexing a file
+// hold. It only ever rejects, so it saves reading and lexing a file
 // whose edit can't narrow.
 export function mayNarrow(
   path: string,
@@ -177,8 +177,9 @@ function codeOf(source: string, spans: Spans): string {
         i = range[1];
         continue;
       }
-      // perf: the next space comes from a regex, not a loop per character:
-      // 18.3 to 5.8 ms for the 350 edits of the bench's largest plan.
+      // perf[plan at scale (5,883 files, 350 changed)]: the next space
+      // comes from a regex, not a loop per character: 18.3 to 5.8 ms for
+      // the 350 edits of the bench's largest plan.
       const limit = range ? Math.min(range[0], stop) : stop;
       SPACE.lastIndex = i;
       const space = SPACE.exec(source)?.index ?? limit;
@@ -688,9 +689,10 @@ export function scriptEdit(
   head: string,
 ): ScriptEdit {
   const host = path.endsWith(".svelte");
-  // perf: a component whose markup changed is the usual edit, and a regex
-  // finds it before either version is lexed (1.8 against 4.6 ms for 300
-  // such edits). It only ever rejects.
+  // perf[plan at scale (5,883 files, 350 changed)]: a component whose
+  // markup changed is the usual edit, and a regex finds it before either
+  // version is lexed (1.8 against 4.6 ms for 300 such edits). It only
+  // ever rejects.
   if (host && base.replace(SCRIPTS, "") !== head.replace(SCRIPTS, "")) {
     return {};
   }
