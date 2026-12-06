@@ -15,11 +15,15 @@ export type BiviumErrorKind = "usage" | "config" | "git" | "other";
 export type BiviumErrorCode =
   /** No command, or `why` without a test. */
   | "BV_MISSING_ARGUMENT"
+  /** A command bivium doesn't have. */
   | "BV_UNKNOWN_COMMAND"
+  /** An option the command doesn't take. */
   | "BV_UNKNOWN_OPTION"
   /** An option's value is missing or of the wrong form. */
   | "BV_BAD_OPTION_VALUE"
+  /** More arguments than the command takes. */
   | "BV_UNEXPECTED_ARGUMENT"
+  /** A suite name the config doesn't have. */
   | "BV_UNKNOWN_SUITE"
   /** A path that is no suite's test. */
   | "BV_UNKNOWN_TEST"
