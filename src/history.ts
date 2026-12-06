@@ -10,11 +10,15 @@ import { BiviumError } from "./errors.ts";
 import {
   changesOf,
   git,
+  type GitOid,
   gitOrThrow,
+  isGitOid,
+  isRepoPath,
   lines,
   parseDiff,
   PATCH,
   READS_IN_FLIGHT,
+  type RepoPath,
   type Revision,
   type TreeEntry,
 } from "./git.ts";
@@ -216,17 +220,19 @@ const RAW_CHANGE = /^:\d{6} (\d{6}) [0-9a-f]+ ([0-9a-f]+) ([A-Z])\d*\t(.*)$/;
 // invariant: a commit's tree is its first parent's with the diff
 // applied, so one `ls-tree` serves the whole window.
 export function nextTree(
-  tree: ReadonlyMap<string, TreeEntry>,
+  tree: ReadonlyMap<RepoPath, TreeEntry>,
   raw: readonly string[],
-): Map<string, TreeEntry> {
+): Map<RepoPath, TreeEntry> {
   const next = new Map(tree);
   for (const line of raw) {
     const [, mode, oid, status, path] = RAW_CHANGE.exec(line) ?? [];
     if (
       mode === undefined ||
       oid === undefined ||
+      !isGitOid(oid) ||
       status === undefined ||
-      path === undefined
+      path === undefined ||
+      !isRepoPath(path)
     ) {
       throw new Error(`git log: unexpected line ${line}`);
     }
@@ -237,7 +243,7 @@ export function nextTree(
 }
 
 export interface BlobReader {
-  read: (oid: string) => Promise<string | undefined>;
+  read: (oid: GitOid) => Promise<string | undefined>;
   [Symbol.dispose]: () => void;
 }
 
@@ -340,33 +346,38 @@ function linkTarget(path: string, target: string): string | undefined {
 // directory, isn't a file.
 export async function commitRevision(
   { commit, parent }: Replay,
-  tree: ReadonlyMap<string, TreeEntry>,
+  tree: ReadonlyMap<RepoPath, TreeEntry>,
   diff: CommitDiff,
   roots: readonly string[],
   reader: BlobReader,
 ): Promise<Revision> {
   const { hunks } = parseDiff(diff.patch);
   const { diffed, layout, before } = changesOf(diff.raw);
-  const targets = new Map<string, string>();
+  const targets = new Map<RepoPath, GitOid>();
   const links = [...tree].filter(([, { mode }]) => mode === SYMLINK);
   await mapLimit(links, READS_IN_FLIGHT, async ([path, { oid }]) => {
     const text = await reader.read(oid);
     const target = text === undefined ? undefined : linkTarget(path, text);
-    const entry = target === undefined ? undefined : tree.get(target);
+    const entry =
+      target === undefined || !isRepoPath(target)
+        ? undefined
+        : tree.get(target);
     if (entry !== undefined && isRegular(entry.mode)) {
       targets.set(path, entry.oid);
     }
   });
   const underRoots = (path: string) => roots.some((root) => inRoot(path, root));
   const files: string[] = [];
-  const blobs = new Map<string, string>();
+  const blobs = new Map<string, GitOid>();
   for (const [path, { mode, oid }] of tree) {
     if (mode === SUBMODULE || !underRoots(path)) continue;
     if (mode === SYMLINK && !targets.has(path)) continue;
     files.push(path);
     if (isRegular(mode)) blobs.set(path, oid);
   }
+  // A path that isn't a RepoPath is in no tree.
   const readHead = (path: string): Promise<string | undefined> => {
+    if (!isRepoPath(path)) return Promise.resolve(undefined);
     const entry = tree.get(path);
     const oid =
       entry === undefined
@@ -378,7 +389,7 @@ export async function commitRevision(
   };
   // invariant: the parent's tree is the commit's with the diff undone, so
   // its ids need no git call.
-  const baseOid = (path: string) =>
+  const baseOid = (path: RepoPath) =>
     before.has(path) ? before.get(path) : tree.get(path)?.oid;
   return {
     files: sorted(files),
@@ -387,7 +398,7 @@ export async function commitRevision(
     layout,
     mergeBase: () => Promise.resolve(parent),
     readBase: (path) => {
-      if (!before.has(path)) return readHead(path);
+      if (!isRepoPath(path) || !before.has(path)) return readHead(path);
       const oid = before.get(path);
       return oid === undefined ? Promise.resolve(undefined) : reader.read(oid);
     },

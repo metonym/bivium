@@ -5,6 +5,7 @@ import { isAbsolute, join } from "node:path";
 import { version } from "../package.json" with { type: "json" };
 import type { Barrel } from "./barrel.ts";
 import { nowMs } from "./env.ts";
+import type { GitOid } from "./git.ts";
 import type { Extraction, Format } from "./scan.ts";
 import type { ImportRef } from "./syntax.ts";
 
@@ -123,7 +124,7 @@ export class ExtractionCache {
     return this.#rows.size;
   }
 
-  get(oid: string, format: Format): Extraction | undefined {
+  get(oid: GitOid, format: Format): Extraction | undefined {
     const key = `${format}:${oid}`;
     const used = this.#used.get(key);
     if (used) return used;
@@ -140,7 +141,7 @@ export class ExtractionCache {
     return extraction;
   }
 
-  set(oid: string, format: Format, extraction: Extraction): void {
+  set(oid: GitOid, format: Format, extraction: Extraction): void {
     const key = `${format}:${oid}`;
     this.#used.set(key, extraction);
     this.#dirty = true;

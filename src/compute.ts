@@ -22,6 +22,7 @@ import { BiviumError } from "./errors.ts";
 import {
   type BlobIds,
   defaultBase,
+  isRepoPath,
   readIfFile,
   readRevision,
   READS_IN_FLIGHT,
@@ -271,7 +272,9 @@ function treeOf(
   return {
     commit,
     read,
-    oid: ids.oid,
+    // A path that isn't a RepoPath is in no tree, so it has no id.
+    oid: (path) =>
+      isRepoPath(path) ? ids.oid(path) : Promise.resolve(undefined),
     id: async (globs: Globs) => {
       const matches = matcher(globs);
       const paths = (await ids.paths()).filter(matches).sort(byCodeUnit);

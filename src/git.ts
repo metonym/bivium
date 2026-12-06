@@ -54,12 +54,34 @@ export function lines(output: string): string[] {
   return output.split("\n").filter(Boolean);
 }
 
+// A git object's full name: 40 hex digits for SHA-1, 64 for SHA-256. The
+// brand is a type only, so a path passed where an id goes doesn't
+// compile, and costs nothing at run time.
+export type GitOid = string & { readonly __brand: "GitOid" };
+
+// A path as git spells it, relative to the repository's root and
+// `/`-separated on every platform, so a native path or a git id passed
+// where one goes doesn't compile.
+export type RepoPath = string & { readonly __brand: "RepoPath" };
+
+const OID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+
+export function isGitOid(value: string): value is GitOid {
+  return OID.test(value);
+}
+
+// Refuses only what no path git prints can be: empty, or absolute. A
+// backslash or a colon is legal in a file's name on Linux, so neither is.
+export function isRepoPath(value: string): value is RepoPath {
+  return value !== "" && !value.startsWith("/");
+}
+
 // invariant: an id is git's blob id, so a file has the same one in base
 // and head when its content is the same, and a narrower's key holds.
 export interface BlobIds {
   // Every path the side has, in any order.
-  paths: () => Promise<readonly string[]>;
-  oid: (path: string) => Promise<string | undefined>;
+  paths: () => Promise<readonly RepoPath[]>;
+  oid: (path: RepoPath) => Promise<GitOid | undefined>;
 }
 
 export interface Revision {
@@ -67,7 +89,7 @@ export interface Revision {
   files: string[];
   // Every path the listing names, under the roots or not: what a declared
   // glob can match. Unsorted.
-  listed: string[];
+  listed: RepoPath[];
   // Changed against the merge base, plus untracked files.
   changed: string[];
   // The changed paths added or deleted since the merge base, untracked
@@ -91,7 +113,7 @@ export interface Revision {
   // assume-unchanged. Any other file must be read to be known (or, for a
   // file the scanner doesn't read, checked to exist). Empty unless
   // `blobs` was asked for.
-  blobs: Map<string, string>;
+  blobs: Map<string, GitOid>;
   // Tracked files the working tree has, unread: `blobs` plus leaves.
   present: Set<string>;
   // The commit planned, or `undefined` for the working tree.
@@ -131,7 +153,7 @@ export async function readIfFile(path: string): Promise<string | undefined> {
 
 export interface TreeEntry {
   mode: string;
-  oid: string;
+  oid: GitOid;
 }
 
 // spec: `ls-tree -r`: `<mode> <type> <oid>\t<path>`, paths as `ls-files`
@@ -141,12 +163,18 @@ const TREE_ENTRY = /^(\d{6}) \w+ ([0-9a-f]+)\t(.*)$/;
 export async function readTree(
   cwd: string,
   commit: string,
-): Promise<ReadonlyMap<string, TreeEntry>> {
+): Promise<ReadonlyMap<RepoPath, TreeEntry>> {
   const listing = await gitOrThrow(cwd, "ls-tree", "-r", commit);
-  const tree = new Map<string, TreeEntry>();
+  const tree = new Map<RepoPath, TreeEntry>();
   for (const line of lines(listing)) {
     const [, mode, oid, path] = TREE_ENTRY.exec(line) ?? [];
-    if (mode === undefined || oid === undefined || path === undefined) {
+    if (
+      mode === undefined ||
+      oid === undefined ||
+      !isGitOid(oid) ||
+      path === undefined ||
+      !isRepoPath(path)
+    ) {
       throw new Error(`bivium: git: unexpected ls-tree line ${line}.`);
     }
     tree.set(path, { mode, oid });
@@ -157,7 +185,7 @@ export async function readTree(
 // spec: a blob's id is the SHA-1 of `blob <size>\0` and its bytes, as
 // `git hash-object` computes it. A SHA-256 repository's ids differ, which
 // only costs a narrower's cache a miss.
-async function hashFile(path: string): Promise<string | undefined> {
+async function hashFile(path: string): Promise<GitOid | undefined> {
   let bytes: Buffer;
   try {
     bytes = await readFile(path);
@@ -165,10 +193,12 @@ async function hashFile(path: string): Promise<string | undefined> {
     if (hasCode(error, ["ENOENT", "EISDIR"])) return undefined;
     throw error;
   }
-  return createHash("sha1")
+  const oid = createHash("sha1")
     .update(`blob ${bytes.length}\0`)
     .update(bytes)
     .digest("hex");
+  if (!isGitOid(oid)) throw new Error(`bivium: not a blob id: ${oid}`);
+  return oid;
 }
 
 // A narrower may never ask, so nothing is listed until one does.
@@ -278,12 +308,12 @@ export function parseDiff(output: string): {
 
 interface Changes {
   // The changed paths, in the diff's order.
-  diffed: string[];
+  diffed: RepoPath[];
   // The paths added or deleted.
   layout: Set<string>;
   // Each changed path's blob at the merge base, `undefined` for one added
   // since. A conflicted path's line (`U`) or a submodule's names no blob.
-  before: Map<string, string | undefined>;
+  before: Map<RepoPath, GitOid | undefined>;
 }
 
 export function changesOf(raw: readonly string[]): Changes {
@@ -293,8 +323,10 @@ export function changesOf(raw: readonly string[]): Changes {
     if (
       mode === undefined ||
       oid === undefined ||
+      !isGitOid(oid) ||
       status === undefined ||
-      path === undefined
+      path === undefined ||
+      !isRepoPath(path)
     ) {
       throw new Error(`git diff: unexpected line ${line}`);
     }
@@ -386,9 +418,14 @@ export async function readRevision(
     throw (await missingHistory(cwd, base)) ?? error;
   });
   const entries = lines(listing);
-  const untracked: string[] = [];
+  const untracked: RepoPath[] = [];
   for (const line of entries) {
-    if (line.startsWith("? ")) untracked.push(line.slice(2));
+    if (!line.startsWith("? ")) continue;
+    const path = line.slice(2);
+    if (!isRepoPath(path)) {
+      throw new Error(`bivium: git: unexpected ls-files line ${line}.`);
+    }
+    untracked.push(path);
   }
   const { raw, hunks } = parseDiff(diff);
   const { diffed, layout, before } = changesOf(raw);
@@ -404,8 +441,9 @@ export async function readRevision(
     }
     return read;
   };
+  // A path that isn't a RepoPath is in no listing, so it isn't in `before`.
   const readBaseOnce = (path: string) => {
-    if (!before.has(path)) {
+    if (!isRepoPath(path) || !before.has(path)) {
       // Unchanged since the merge base: the working tree has it as it was,
       // with no git call.
       if (present.has(path)) {
@@ -423,12 +461,12 @@ export async function readRevision(
   const underRoots = (path: string) => roots.some((root) => inRoot(path, root));
   const files = new Set<string>();
   // A set, since a conflicted path has an entry per stage.
-  const tracked = new Set<string>();
+  const tracked = new Set<RepoPath>();
   const present = new Set<string>();
-  const oids = new Map<string, string>();
+  const oids = new Map<string, GitOid>();
   // The index's ids hold for these files without reading them, under the
   // roots or not, since a narrower's globs may reach past the roots.
-  const indexed = new Map<string, string>();
+  const indexed = new Map<RepoPath, GitOid>();
   for (const line of entries) {
     const entry = INDEX_ENTRY.exec(line);
     if (!entry) {
@@ -438,13 +476,16 @@ export async function readRevision(
       continue;
     }
     const [, tag, mode, oid, stage, path] = entry;
-    // Every group in INDEX_ENTRY is required, so a match has them all.
+    // Every group in INDEX_ENTRY is required, so a match has them all,
+    // and git prints full ids and paths from the root.
     if (
       tag === undefined ||
       mode === undefined ||
       oid === undefined ||
+      !isGitOid(oid) ||
       stage === undefined ||
-      path === undefined
+      path === undefined ||
+      !isRepoPath(path)
     ) {
       throw new Error(`bivium: git: unexpected ls-files line ${line}.`);
     }
@@ -463,7 +504,7 @@ export async function readRevision(
     if (blobs) oids.set(path, oid);
   }
   const listed = [...tracked, ...untracked];
-  const hashed = new Map<string, Promise<string | undefined>>();
+  const hashed = new Map<RepoPath, Promise<GitOid | undefined>>();
   const baseTree = once(async () => readTree(cwd, await mergeBase()));
   return {
     // Untracked files come out of order.

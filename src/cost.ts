@@ -25,7 +25,13 @@ import {
 import { CONFIG_FILES, loadConfigFile, type ResolvedConfig } from "./config.ts";
 import { nowMs } from "./env.ts";
 import { BiviumError } from "./errors.ts";
-import { READS_IN_FLIGHT, readTree, type TreeEntry } from "./git.ts";
+import {
+  type GitOid,
+  READS_IN_FLIGHT,
+  readTree,
+  type RepoPath,
+  type TreeEntry,
+} from "./git.ts";
 import {
   type BlobReader,
   commitRevision,
@@ -236,7 +242,7 @@ function createConfigLoader(
     "configs",
   );
   const loaded = new Map<string, Promise<Loaded>>();
-  const load = async (path: string, oid: string): Promise<Loaded> => {
+  const load = async (path: string, oid: GitOid): Promise<Loaded> => {
     const text = await reader.read(oid);
     if (text === undefined) {
       return { message: `bivium config: ${path}: unreadable` };
@@ -569,7 +575,7 @@ export async function costCommand({ flags }: Args, out: Out): Promise<0> {
       readDiffs(root, total),
       first === undefined ? new Map() : readTree(root, first.parent),
     ]);
-    let tree: ReadonlyMap<string, TreeEntry> = oldest;
+    let tree: ReadonlyMap<RepoPath, TreeEntry> = oldest;
     for (const [i, replay] of window.commits.entries()) {
       progress.step(
         `replaying ${replay.commit.slice(0, 7)} (${i + 1} of ${total})`,
