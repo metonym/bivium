@@ -1,8 +1,10 @@
 import { posix } from "node:path";
 
+import { mapLimit } from "./bounded.ts";
 import type { Computed } from "./compute.ts";
 import { inRoot, type ResolvedConfig, type ResolvedSuite } from "./config.ts";
 import { fanIn } from "./fanin.ts";
+import { READS_IN_FLIGHT } from "./git.ts";
 import { affectedBy } from "./graph.ts";
 import { sourceOf, specifierLine } from "./locate.ts";
 import { orphanOf } from "./plan.ts";
@@ -159,7 +161,9 @@ export async function spelledPaths(
   const found: Spelled = { undeclared: [], orphaned: [] };
   const spelling = spellers(config, computed);
   const nodes = [...spelling.keys()];
-  const sources = await Promise.all(nodes.map((node) => sourceOf(root, node)));
+  const sources = await mapLimit(nodes, READS_IN_FLIGHT, (node) =>
+    sourceOf(root, node),
+  );
   const every = Math.max(1, Math.ceil(nodes.length / 20));
   for (const [i, node] of nodes.entries()) {
     if (i % every === 0) done(i / nodes.length);

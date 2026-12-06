@@ -1,5 +1,7 @@
 import { posix } from "node:path";
 
+import { mapLimit } from "./bounded.ts";
+import { READS_IN_FLIGHT } from "./git.ts";
 import { isRecord } from "./resolve.ts";
 import { sorted } from "./sorted.ts";
 
@@ -122,14 +124,12 @@ export async function readTsconfigs(
     const result = parse(file, text);
     parsed.set(file, result);
     if (!("read" in result)) return;
-    await Promise.all(
-      result.read.extends.map((target) => {
-        const path = extendsPath(file, target);
-        return path === undefined ? Promise.resolve() : load(path, true);
-      }),
-    );
+    await mapLimit(result.read.extends, READS_IN_FLIGHT, (target) => {
+      const path = extendsPath(file, target);
+      return path === undefined ? Promise.resolve() : load(path, true);
+    });
   };
-  await Promise.all(files.map((file) => load(file, false)));
+  await mapLimit(files, READS_IN_FLIGHT, (file) => load(file, false));
 
   const found = (path: string) => {
     const at = parsed.get(path);

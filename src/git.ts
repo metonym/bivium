@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
+import { mapLimit } from "./bounded.ts";
 import { inRoot } from "./config.ts";
 import { BiviumError } from "./errors.ts";
 import { sorted } from "./sorted.ts";
@@ -110,6 +111,11 @@ function hasCode(error: unknown, codes: readonly string[]): boolean {
     codes.includes(error.code)
   );
 }
+
+// Reads in flight at once. More don't read faster, and every read started
+// holds its file's text until it's extracted: with all of them started at
+// once, a cold plan of 7,000 files needed three times the heap.
+export const READS_IN_FLIGHT = 64;
 
 // invariant: the index can list a file the working tree deleted, or a
 // directory where a submodule's checkout is missing, so ENOENT and EISDIR
@@ -517,6 +523,10 @@ async function show(cwd: string, object: string): Promise<string | undefined> {
   return result.status === 0 ? result.stdout : undefined;
 }
 
+// The default branch's likely names, each checked by its own git process,
+// so all four run at once.
+const BASE_REFS = ["origin/main", "origin/master", "main", "master"];
+
 export async function defaultBase(cwd: string): Promise<string> {
   const head = await git(
     cwd,
@@ -525,14 +535,13 @@ export async function defaultBase(cwd: string): Promise<string> {
     "refs/remotes/origin/HEAD",
   );
   if (head.status === 0 && head.stdout.trim()) return head.stdout.trim();
-  const refs = ["origin/main", "origin/master", "main", "master"];
-  const found = await Promise.all(
-    refs.map((ref) => git(cwd, "rev-parse", "--verify", "--quiet", ref)),
+  const found = await mapLimit(BASE_REFS, BASE_REFS.length, (ref) =>
+    git(cwd, "rev-parse", "--verify", "--quiet", ref),
   );
-  const branch = refs[found.findIndex((result) => result.status === 0)];
+  const branch = BASE_REFS[found.findIndex((result) => result.status === 0)];
   if (branch) return branch;
   throw new BiviumError(
     "BV_GIT_NO_BASE",
-    `bivium: no base given and no default branch found (tried origin/HEAD, ${refs.join(", ")}): pass one, as in \`bivium plan origin/main\`, or set base in the config`,
+    `bivium: no base given and no default branch found (tried origin/HEAD, ${BASE_REFS.join(", ")}): pass one, as in \`bivium plan origin/main\`, or set base in the config`,
   );
 }

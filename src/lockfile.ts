@@ -1,6 +1,8 @@
 import { posix } from "node:path";
 
+import { mapLimit } from "./bounded.ts";
 import type { ResolvedConfig } from "./config.ts";
+import { READS_IN_FLIGHT } from "./git.ts";
 import { type Graph, reaches } from "./graph.ts";
 import { byCodeUnit, sorted } from "./sorted.ts";
 import { parseYaml } from "./yaml.ts";
@@ -441,16 +443,16 @@ export async function readPackageDiff(
   const known = [...FORMATS.keys()];
   // An unchanged lockfile is the same in both trees, so it's read once.
   const [lockTexts, manifestTexts] = await Promise.all([
-    Promise.all(
-      known.map(async (file) => {
-        if (lockfiles.includes(file))
-          return [file, ...(await read(file))] as const;
-        const text = await head(file);
-        return [file, text, text] as const;
-      }),
-    ),
-    Promise.all(
-      manifests.map(async (file) => [file, ...(await read(file))] as const),
+    mapLimit(known, READS_IN_FLIGHT, async (file) => {
+      if (lockfiles.includes(file))
+        return [file, ...(await read(file))] as const;
+      const text = await head(file);
+      return [file, text, text] as const;
+    }),
+    mapLimit(
+      manifests,
+      READS_IN_FLIGHT,
+      async (file) => [file, ...(await read(file))] as const,
     ),
   ]);
   const diff: PackageDiff = {

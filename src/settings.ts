@@ -1,5 +1,7 @@
 import { posix } from "node:path";
 
+import { mapLimit } from "./bounded.ts";
+import { READS_IN_FLIGHT } from "./git.ts";
 import { isRecord } from "./resolve.ts";
 import { plural } from "./terminal.ts";
 import { parseJsonc } from "./tsconfig.ts";
@@ -110,12 +112,10 @@ export async function settingChanges({
       (MANIFEST.test(file) && !accounted.has(file)) ||
       tsDirs.some((dir) => tsconfigs.get(dir)?.includes(file)),
   );
-  const texts = await Promise.all(
-    candidates.map(async (file) => {
-      const [before, after] = await Promise.all([base(file), head(file)]);
-      return { file, before, after };
-    }),
-  );
+  const texts = await mapLimit(candidates, READS_IN_FLIGHT, async (file) => {
+    const [before, after] = await Promise.all([base(file), head(file)]);
+    return { file, before, after };
+  });
   const result = new Map<string, SettingChange>();
   for (const { file, before, after } of texts) {
     const manifest = MANIFEST.test(file);

@@ -1,9 +1,11 @@
 import { statSync } from "node:fs";
 import { join, posix } from "node:path";
 
+import { mapLimit } from "./bounded.ts";
 import type { Computed } from "./compute.ts";
 import { inRoot, type ResolvedConfig } from "./config.ts";
 import { fanIn } from "./fanin.ts";
+import { READS_IN_FLIGHT } from "./git.ts";
 import { globToRegExp } from "./glob.ts";
 import { walksByTypes } from "./graph.ts";
 import { duration, wrapped } from "./human.ts";
@@ -471,7 +473,9 @@ async function findGlobProblems(
       ),
     ),
   ];
-  const texts = await Promise.all(nodes.map((node) => sourceOf(root, node)));
+  const texts = await mapLimit(nodes, READS_IN_FLIGHT, (node) =>
+    sourceOf(root, node),
+  );
   const sources = new Map(
     nodes.map((node, i): [string, string | undefined] => [node, texts[i]]),
   );
@@ -590,8 +594,10 @@ export async function check(
   const known = new Map(
     (config.knownUnknowns ?? []).map((entry) => [entry.file, entry.reason]),
   );
-  const unknown = await Promise.all(
-    nodes.map(async (node): Promise<Unknown> => {
+  const unknown = await mapLimit(
+    nodes,
+    READS_IN_FLIGHT,
+    async (node): Promise<Unknown> => {
       const causes = (await causesOf(root, computed, node)).map(
         ({ cause, at }) => {
           const fix = nearMiss(node, cause) ?? fixFor(cause);
@@ -602,7 +608,7 @@ export async function check(
       const entry: Unknown = { node, causes, tests: testsOf(node) };
       if (reason !== undefined) entry.known = reason;
       return entry;
-    }),
+    },
   );
   const fallbacks = [...computed.fallbacks].map(([file, reason]) => ({
     file,

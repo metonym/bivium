@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { join, posix, resolve } from "node:path";
 
+import { mapLimit } from "./bounded.ts";
 import { cacheDir, ExtractionCache } from "./cache.ts";
 import {
   checkConfig,
@@ -23,6 +24,7 @@ import {
   defaultBase,
   readIfFile,
   readRevision,
+  READS_IN_FLIGHT,
   type Revision,
 } from "./git.ts";
 import { matcher } from "./glob.ts";
@@ -66,14 +68,18 @@ function hasCode(error: unknown, codes: readonly string[]): boolean {
 }
 
 // perf: reading in parallel takes 1/3 of the time on a warm disk and
-// 1/10 on a cold one. A file the index lists but the working tree
-// deleted is left out.
+// 1/10 on a cold one. Every text is kept, so the heap gives no reason to
+// read fewer at once: 256 at a time reads a repository's 4,500 files
+// as fast as all at once, where 64 took 8% longer. A file the index
+// lists but the working tree deleted is left out.
+const SOURCE_READS_IN_FLIGHT = 256;
+
 export async function readSources(
   root: string,
   files: string[],
 ): Promise<Map<string, string>> {
-  const texts = await Promise.all(
-    files.map((file) => readIfFile(join(root, file))),
+  const texts = await mapLimit(files, SOURCE_READS_IN_FLIGHT, (file) =>
+    readIfFile(join(root, file)),
   );
   const sources = new Map<string, string>();
   for (const [i, file] of files.entries()) {
@@ -151,25 +157,6 @@ interface ComputeOptions {
 
 export type NarrowCaches = Map<string, Map<string, unknown>>;
 
-// Reads in flight at once. More don't read faster, and every read started
-// holds its file's text until it's extracted: with all of them started at
-// once, a cold plan of 7,000 files needed three times the heap.
-const READS_IN_FLIGHT = 64;
-
-async function inParallel(
-  tasks: readonly (() => Promise<void>)[],
-  limit: number,
-): Promise<void> {
-  let next = 0;
-  const worker = (): Promise<void> => {
-    const task = tasks[next++];
-    return task === undefined ? Promise.resolve() : task().then(worker);
-  };
-  await Promise.all(
-    Array.from({ length: Math.min(limit, tasks.length) }, worker),
-  );
-}
-
 // A link to a file counts, since `stat` follows links.
 async function isFile(path: string): Promise<boolean> {
   try {
@@ -237,7 +224,7 @@ export async function extractRevision(
       );
     }
   }
-  await inParallel(tasks, READS_IN_FLIGHT);
+  await mapLimit(tasks, READS_IN_FLIGHT, (task) => task());
   const files = revision.files.filter((file) => !missing.has(file));
   // Rebuilt in file order, since reads finish in any.
   const manifests = new Map<string, string>();
@@ -287,7 +274,7 @@ function treeOf(
     id: async (globs: Globs) => {
       const matches = matcher(globs);
       const paths = (await ids.paths()).filter(matches).sort(byCodeUnit);
-      const oids = await Promise.all(paths.map(ids.oid));
+      const oids = await mapLimit(paths, READS_IN_FLIGHT, ids.oid);
       const hash = createHash("sha1");
       for (const [i, path] of paths.entries()) {
         const oid = oids[i];
@@ -297,6 +284,10 @@ function treeOf(
     },
   };
 }
+
+// A config's narrowers are a handful, so all run at once; each bounds
+// its own reads.
+const NARROWERS_AT_ONCE = 8;
 
 async function runNarrowers(
   root: string,
@@ -329,8 +320,10 @@ async function runNarrowers(
     revision.baseIds,
   );
   const head = treeOf(revision.head, revision.readHead, revision.headIds);
-  return Promise.all(
-    wanted.map(async (narrower): Promise<Narrowed> => {
+  return mapLimit(
+    wanted,
+    NARROWERS_AT_ONCE,
+    async (narrower): Promise<Narrowed> => {
       const changed = relevant.filter(narrower.match);
       let cache = caches.get(narrower.name);
       if (cache === undefined) {
@@ -350,7 +343,7 @@ async function runNarrowers(
       } catch (error) {
         return { narrower, result: { all: `failed: ${messageOf(error)}` } };
       }
-    }),
+    },
   );
 }
 
@@ -388,8 +381,8 @@ export async function computePlan(
       mayNarrow(file, revision.hunks.get(file)),
   );
   // A failed read narrows nothing, so its files stay whole changes.
-  const editPending = Promise.all(
-    editable.map((file) => revision.readHead(file)),
+  const editPending = mapLimit(editable, READS_IN_FLIGHT, (file) =>
+    revision.readHead(file),
   ).catch(() => []);
   // A narrower that may run needs the merge base once the graph is built,
   // which would hold back the call's callback: ask for it now.
@@ -455,8 +448,10 @@ export async function computePlan(
     head: revision.readHead,
   });
 
-  const moved = await Promise.all(
-    [...basePending].map(async ([file, pending]) => {
+  const moved = await mapLimit(
+    [...basePending],
+    READS_IN_FLIGHT,
+    async ([file, pending]) => {
       const head = graph.get(file)?.barrel;
       if (!head) return [];
       const before = baseBarrelNames(
@@ -469,7 +464,7 @@ export async function computePlan(
         ? changedBarrelNames(before, head)
         : [...head.keys()];
       return names.map((name) => `${file}#${name}`);
-    }),
+    },
   );
   const barrelNames = moved.flat();
 

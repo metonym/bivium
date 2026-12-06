@@ -4,6 +4,7 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { posix } from "node:path";
 
+import { mapLimit } from "./bounded.ts";
 import { inRoot } from "./config.ts";
 import { BiviumError } from "./errors.ts";
 import {
@@ -13,6 +14,7 @@ import {
   lines,
   parseDiff,
   PATCH,
+  READS_IN_FLIGHT,
   type Revision,
   type TreeEntry,
 } from "./git.ts";
@@ -347,16 +349,14 @@ export async function commitRevision(
   const { diffed, layout, before } = changesOf(diff.raw);
   const targets = new Map<string, string>();
   const links = [...tree].filter(([, { mode }]) => mode === SYMLINK);
-  await Promise.all(
-    links.map(async ([path, { oid }]) => {
-      const text = await reader.read(oid);
-      const target = text === undefined ? undefined : linkTarget(path, text);
-      const entry = target === undefined ? undefined : tree.get(target);
-      if (entry !== undefined && isRegular(entry.mode)) {
-        targets.set(path, entry.oid);
-      }
-    }),
-  );
+  await mapLimit(links, READS_IN_FLIGHT, async ([path, { oid }]) => {
+    const text = await reader.read(oid);
+    const target = text === undefined ? undefined : linkTarget(path, text);
+    const entry = target === undefined ? undefined : tree.get(target);
+    if (entry !== undefined && isRegular(entry.mode)) {
+      targets.set(path, entry.oid);
+    }
+  });
   const underRoots = (path: string) => roots.some((root) => inRoot(path, root));
   const files: string[] = [];
   const blobs = new Map<string, string>();

@@ -4,7 +4,9 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
+import { mapLimit } from "./bounded.ts";
 import type { ResolvedConfig, ResolvedSuite } from "./config.ts";
+import { READS_IN_FLIGHT } from "./git.ts";
 import type { Plan } from "./plan.ts";
 import { byCodeUnit } from "./sorted.ts";
 import type { Shard, ShardTarget, ShardTimings } from "./types.ts";
@@ -220,8 +222,8 @@ export async function shardPlan(
   plan: Plan,
 ): Promise<Sharding> {
   const sharded = config.suites.filter((suite) => suite.shards !== undefined);
-  const loaded = await Promise.all(
-    sharded.map((suite) => loadTimings(root, suite)),
+  const loaded = await mapLimit(sharded, READS_IN_FLIGHT, (suite) =>
+    loadTimings(root, suite),
   );
   const sharding: Sharding = { shards: {}, timings: {}, cold: new Set() };
   for (const [i, suite] of sharded.entries()) {

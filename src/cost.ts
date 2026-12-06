@@ -13,6 +13,7 @@ import {
 import { pathToFileURL } from "node:url";
 
 import { type Args, json, type Out, usageError } from "./args.ts";
+import { mapLimit } from "./bounded.ts";
 import { cacheDir, ExtractionCache } from "./cache.ts";
 import { findSuite } from "./commands.ts";
 import {
@@ -24,7 +25,7 @@ import {
 import { CONFIG_FILES, loadConfigFile, type ResolvedConfig } from "./config.ts";
 import { nowMs } from "./env.ts";
 import { BiviumError } from "./errors.ts";
-import { readTree, type TreeEntry } from "./git.ts";
+import { READS_IN_FLIGHT, readTree, type TreeEntry } from "./git.ts";
 import {
   type BlobReader,
   commitRevision,
@@ -507,8 +508,8 @@ export async function costCommand({ flags }: Args, out: Out): Promise<0> {
   const one = findSuite(config, flags.get("--suite"));
   const suites = one ? [one] : config.suites;
   const names = suites.map((suite) => suite.name);
-  const timings = await Promise.all(
-    suites.map((suite) => loadTimings(root, suite)),
+  const timings = await mapLimit(suites, READS_IN_FLIGHT, (suite) =>
+    loadTimings(root, suite),
   );
   for (const [i, { problem }] of timings.entries()) {
     const suite = suites[i];

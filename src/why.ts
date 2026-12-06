@@ -1,7 +1,9 @@
+import { mapLimit } from "./bounded.ts";
 import { fixFor } from "./check.ts";
 import type { Computed } from "./compute.ts";
 import type { PathMap, ResolvedConfig, ResolvedSuite } from "./config.ts";
 import { BiviumError } from "./errors.ts";
+import { READS_IN_FLIGHT } from "./git.ts";
 import { globToRegExp } from "./glob.ts";
 import {
   affectedBy,
@@ -341,13 +343,11 @@ async function chainOf(
 ): Promise<Chain> {
   const last = edges.at(-1);
   const [links, causes] = await Promise.all([
-    Promise.all(
-      edges.map(async ([node, via]): Promise<Link> => ({
-        node,
-        kind: via.kind,
-        ...(await edgeAt(context, node, via)),
-      })),
-    ),
+    mapLimit(edges, READS_IN_FLIGHT, async ([node, via]): Promise<Link> => ({
+      node,
+      kind: via.kind,
+      ...(await edgeAt(context, node, via)),
+    })),
     last?.[1].kind === "unknown"
       ? causesOf(context.root, context.computed, last[0])
       : [],
@@ -448,21 +448,19 @@ export async function explain(
       : reachers(computed, candidates, test, found.root);
   const [chain, others] = await Promise.all([
     chainOf(context, found, from),
-    Promise.all(
-      (all ? more : []).map((seed) => {
-        const alone = candidates.map((walk) => ({
-          ...walk,
-          seeds: walk.seeds.filter((candidate) => candidate === seed),
-          ...(walk.quiet && {
-            quiet: walk.quiet.filter((candidate) => candidate === seed),
-          }),
-        }));
-        const other = shortestChain(computed, alone, test);
-        return other === undefined
-          ? Promise.resolve(undefined)
-          : chainOf(context, other, undefined);
-      }),
-    ),
+    mapLimit(all ? more : [], READS_IN_FLIGHT, (seed) => {
+      const alone = candidates.map((walk) => ({
+        ...walk,
+        seeds: walk.seeds.filter((candidate) => candidate === seed),
+        ...(walk.quiet && {
+          quiet: walk.quiet.filter((candidate) => candidate === seed),
+        }),
+      }));
+      const other = shortestChain(computed, alone, test);
+      return other === undefined
+        ? Promise.resolve(undefined)
+        : chainOf(context, other, undefined);
+    }),
   ]);
   return {
     kind: "chain",
