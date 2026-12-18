@@ -1119,6 +1119,14 @@ function vi(j: number) {
 
 function meta(k: number) {
   const m = skipTrivia(k + 1);
+  // `import.source()` and `import.defer()` are edges, since each loads its
+  // module as `import()` does
+  const phase = isWord(m, "source") ? 6 : isWord(m, "defer") ? 5 : 0;
+  if (phase !== 0) {
+    const open = skipTrivia(m + phase);
+    if (src.charCodeAt(open) === 40) call(open, CALL_IMPORT);
+    return;
+  }
   if (!isWord(m, "meta")) return;
   const p = skipTrivia(m + 4);
   if (src.charCodeAt(p) !== 46) return;

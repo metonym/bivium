@@ -29,10 +29,11 @@ const STATIC_IMPORT =
   /(?:^|[\n;>])\s*(?:import|export)\s+(?:type\s+)?([^;"'`]*?)\s*from\s*["']([^"'\n]+)["']/g;
 const SIDE_EFFECT_IMPORT = /(?:^|[\n;>])\s*import\s*["']([^"'\n]+)["']/g;
 const CALL_WITH_LITERAL =
-  /\b(?:import|require|vi\.(?:mock|doMock|unmock|importActual|importMock))\(\s*(["'`])([^"'`$\n]+)\1\s*[,)]/g;
-const NON_LITERAL_CALL = /(?<![.\w])(?:import|require)\(\s*(?!["'`])[^)\s]/;
+  /\b(?:import(?:\.(?:source|defer))?|require|vi\.(?:mock|doMock|unmock|importActual|importMock))\(\s*(["'`])([^"'`$\n]+)\1\s*[,)]/g;
+const NON_LITERAL_CALL =
+  /(?<![.\w])(?:import(?:\.(?:source|defer))?|require)\(\s*(?!["'`])[^)\s]/;
 const TEMPLATE_CALL =
-  /(?<![.\w])(?:import|require|vi\.(?:mock|doMock|unmock|importActual|importMock))\(\s*`[^`]*\$\{/;
+  /(?<![.\w])(?:import(?:\.(?:source|defer))?|require|vi\.(?:mock|doMock|unmock|importActual|importMock))\(\s*`[^`]*\$\{/;
 // Only one level of nested generics (`glob<Record<string, string>>(…)`):
 // a deeper one doesn't match, so the glob counts as non-literal.
 const GLOB_CALL =
@@ -93,6 +94,8 @@ export function extractRegex(source: string, html: boolean): Scan {
   // regex for the files that lack it.
   const calls =
     source.includes("import(") ||
+    source.includes("import.source(") ||
+    source.includes("import.defer(") ||
     source.includes("require(") ||
     source.includes("vi.");
   for (const match of calls ? source.matchAll(CALL_WITH_LITERAL) : []) {
