@@ -33,6 +33,12 @@ A `.ts` config needs Bun or Node ≥ 22.18.
 Every glob key takes one glob or a list of globs.
 An unknown key is an error: a misspelled key would otherwise select
 fewer tests without saying so.
+A glob's wildcards are `**` (across directories), `*` (within one), `?`
+(one character that is not `/`), `{a,b}` (any of the alternatives)
+and `[...]`
+(one character from a set: a range `[a-d]`, a list `[abc]`, or a
+negation `[!a-d]`, which never matches `/`).
+An unterminated `[` matches itself.
 
 ## Suites
 

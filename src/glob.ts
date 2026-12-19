@@ -45,13 +45,59 @@ function compile(
       source += capture ? "(" : "(?:";
     } else if (char === "}") source += ")";
     else if (char === ",") source += "|";
-    else source += char.replace(GLOB_LITERAL, "\\$&");
+    else if (char === "[") {
+      const klass = readClass(glob, i);
+      if (klass === undefined) source += "\\[";
+      else {
+        source += group(klass.source);
+        i = klass.end;
+      }
+    } else source += char.replace(GLOB_LITERAL, "\\$&");
   }
   return { source: `^${source}$`, wildcards };
 }
 
-// Only `**`, `*`, `?` and `{a,b}` are wildcards: any other character,
-// `[` included, matches itself.
+// A `[...]` class at `start`: ranges, lists, `[!...]` negation. A
+// negated class never matches `/`, as `?` does not. Undefined when
+// the class is unterminated, empty, or a range runs backwards, so
+// the `[` reads as a literal, as it always has.
+function readClass(
+  glob: string,
+  start: number,
+): { source: string; end: number } | undefined {
+  let at = start + 1;
+  const negated = glob[at] === "!";
+  if (negated) at++;
+  const membersStart = at;
+  // A `]` first among the members is one of them, not the end.
+  if (glob[at] === "]") at++;
+  while (at < glob.length && glob[at] !== "]") at++;
+  if (at >= glob.length) return undefined;
+  const raw = glob.slice(membersStart, at);
+  if (raw === "") return undefined;
+  let body = "";
+  for (let p = 0; p < raw.length; p++) {
+    const member = raw[p] ?? "";
+    if (member === "-" && p > 0 && p < raw.length - 1) {
+      const before = raw[p - 1] ?? "";
+      const after = raw[p + 1] ?? "";
+      if (before > after) return undefined;
+      body += "-";
+    } else if (
+      member === "\\" ||
+      member === "]" ||
+      member === "[" ||
+      member === "^" ||
+      (member === "-" && (p === 0 || p === raw.length - 1))
+    ) {
+      body += `\\${member}`;
+    } else body += member;
+  }
+  return { source: negated ? `[^${body}/]` : `[${body}]`, end: at };
+}
+
+// Only `**`, `*`, `?`, `{a,b}` and `[...]` are wildcards; any other
+// character matches itself, an unterminated `[` included.
 export function globToRegExp(glob: string): RegExp {
   return new RegExp(compile(glob).source);
 }
