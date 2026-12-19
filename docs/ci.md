@@ -309,7 +309,10 @@ A runner other than `bun test` writes a report instead,
 and [`bivium record`](cli.md#record) merges every shard's into the
 timings file.
 For a Playwright suite `e2e`, whose `e2e-matrix`
-and `e2e-shards` the plan job passes on as it does `unit`'s:
+and `e2e-shards` the plan job passes on as it does `unit`'s.
+Each matrix entry names its shard's sweep cases in `cases`
+(empty when none were split), which the job writes to its cases file
+as above:
 
 ```yaml
   e2e:
@@ -329,6 +332,13 @@ and `e2e-shards` the plan job passes on as it does `unit`'s:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       - run: bun ci
       - run: bunx playwright install --with-deps chromium
+      - run: |
+          if [ -n "$CASES" ]; then
+            printf '%s\n' $CASES > "$RUNNER_TEMP/cases.txt"
+            export BIVIUM_CASES="$RUNNER_TEMP/cases.txt"
+          fi
+        env:
+          CASES: ${{ matrix.cases }}
       - run: bunx playwright test --reporter=json ${{ matrix.files }}
         env:
           PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/report.json

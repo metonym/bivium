@@ -9,8 +9,10 @@ import { findSuite } from "./commands.ts";
 import { prepare } from "./compute.ts";
 import { BiviumError, type BiviumErrorCode } from "./errors.ts";
 import { listFiles } from "./git.ts";
+import { globToRegExp } from "./glob.ts";
 import { duration } from "./human.ts";
 import { parseReport, type ReportDurations, type ToTest } from "./reports.ts";
+import { extract, formatOf, SCANNED } from "./scan.ts";
 import { loadTimings } from "./shards.ts";
 import { byCodeUnit } from "./sorted.ts";
 import {
@@ -206,13 +208,154 @@ function longest(reports: readonly ReportDurations[]): Map<string, number> {
   return measured;
 }
 
+// A sweep test's cases among the roots' files, because record lists
+// those files already and builds no graph to name cases by.
+function caseUniverses(
+  root: string,
+  tests: readonly string[],
+  allFiles: readonly string[],
+): Map<string, string[]> {
+  const universes = new Map<string, string[]>();
+  for (const test of tests) {
+    if (!SCANNED.test(test)) continue;
+    let text: string;
+    try {
+      text = readFileSync(resolve(root, test), "utf-8");
+    } catch {
+      continue;
+    }
+    const patterns = extract(formatOf(test), text).dependsOnEach.map(
+      globToRegExp,
+    );
+    if (patterns.length === 0) continue;
+    const cases = allFiles.filter(
+      (node) =>
+        node !== test &&
+        !node.startsWith("pkg:") &&
+        !node.includes("#") &&
+        patterns.some((pattern) => pattern.test(node)),
+    );
+    if (cases.length > 0) universes.set(test, cases);
+  }
+  return universes;
+}
+
+function longestCases(
+  reports: readonly ReportDurations[],
+): Map<string, Map<string, number>> {
+  const measured = new Map<string, Map<string, number>>();
+  for (const { casesMs } of reports) {
+    for (const [test, byTitle] of casesMs) {
+      const into = measured.get(test) ?? new Map<string, number>();
+      measured.set(test, into);
+      for (const [title, ms] of byTitle)
+        into.set(title, Math.max(ms, into.get(title) ?? 0));
+    }
+  }
+  return measured;
+}
+
+// A sweep titles each test by its fixture page's file name, not its
+// path, because it registers one test per page: match the title
+// against the one case path ending with it, or leave it unmapped.
+function mapMeasuredCases(
+  measured: ReadonlyMap<string, ReadonlyMap<string, number>>,
+  universes: ReadonlyMap<string, readonly string[]>,
+): { cases: Map<string, Map<string, number>>; unmapped: string[] } {
+  const cases = new Map<string, Map<string, number>>();
+  const unmapped: string[] = [];
+  for (const [test, byTitle] of measured) {
+    const universe = universes.get(test);
+    if (universe === undefined) continue;
+    const byCase = new Map<string, number>();
+    cases.set(test, byCase);
+    for (const [title, ms] of byTitle) {
+      const hits = universe.filter(
+        (kase) => kase === title || kase.endsWith(`/${title}`),
+      );
+      const [only] = hits;
+      if (hits.length === 1 && only !== undefined)
+        byCase.set(only, (byCase.get(only) ?? 0) + ms);
+      else unmapped.push(title);
+    }
+  }
+  return { cases, unmapped };
+}
+
+interface MergedCases {
+  cases: Map<string, Map<string, number>>;
+  recorded: number;
+  added: number;
+  dropped: number;
+}
+
+// Each case moves halfway to what was measured, as files do; a case the
+// reports don't have keeps its value, and one no longer in its test's
+// universe goes.
+function mergeCases(
+  old: ReadonlyMap<string, ReadonlyMap<string, number>>,
+  measured: ReadonlyMap<string, ReadonlyMap<string, number>>,
+  universes: ReadonlyMap<string, readonly string[]>,
+): MergedCases {
+  const merged: MergedCases = {
+    cases: new Map(),
+    recorded: 0,
+    added: 0,
+    dropped: 0,
+  };
+  for (const [test, byCase] of old) {
+    const universe = universes.get(test);
+    for (const kase of byCase.keys())
+      if (universe === undefined || !universe.includes(kase)) merged.dropped++;
+  }
+  for (const [test, universe] of universes) {
+    const byCase = new Map<string, number>();
+    for (const kase of universe) {
+      const before = old.get(test)?.get(kase);
+      const ms = measured.get(test)?.get(kase);
+      if (ms === undefined) {
+        if (before !== undefined) byCase.set(kase, before);
+        continue;
+      }
+      const next =
+        before === undefined ? ms : before + MEASURED_WEIGHT * (ms - before);
+      byCase.set(kase, Math.max(1, Math.round(next)));
+      merged.recorded++;
+      if (before === undefined) merged.added++;
+    }
+    if (byCase.size > 0) merged.cases.set(test, byCase);
+  }
+  return merged;
+}
+
 // spec: the file `bun test --timings` reads, entries in path order, so
-// the same run always writes the same bytes.
-function timingsText(timings: ReadonlyMap<string, number>): string {
+// the same run always writes the same bytes. Recorded cases ride beside
+// the files in the same version-1 file, and only when there are any.
+function timingsText(
+  timings: ReadonlyMap<string, number>,
+  cases: ReadonlyMap<string, ReadonlyMap<string, number>>,
+): string {
   const files = Object.fromEntries(
     [...timings].sort(([a], [b]) => byCodeUnit(a, b)),
   );
-  return `${JSON.stringify({ version: 1, files }, null, 2)}\n`;
+  const sortedCases = [...cases]
+    .filter(([, byCase]) => byCase.size > 0)
+    .sort(([a], [b]) => byCodeUnit(a, b))
+    .map(
+      ([test, byCase]) =>
+        [
+          test,
+          Object.fromEntries([...byCase].sort(([a], [b]) => byCodeUnit(a, b))),
+        ] as const,
+    );
+  const body = {
+    version: 1,
+    files,
+    ...(sortedCases.length > 0
+      ? { cases: Object.fromEntries(sortedCases) }
+      : {}),
+  };
+  return `${JSON.stringify(body, null, 2)}\n`;
 }
 
 // Written beside the file and renamed over it, so a reader never sees half
@@ -270,7 +413,8 @@ export async function recordCommand(
   if (suite === undefined) {
     throw new BiviumError("BV_INTERNAL", "bivium record: no suite named");
   }
-  const tests = (await listFiles(root, config.roots)).filter(suite.isTest);
+  const allFiles = await listFiles(root, config.roots);
+  const tests = allFiles.filter(suite.isTest);
   const toTest = createTestResolver([root, realOrSelf(root)], tests);
   // Every report is read before any error, so one run names every bad one.
   const reports: ReportDurations[] = [];
@@ -294,13 +438,16 @@ export async function recordCommand(
     );
   }
   const merged = mergeTimings(before.recorded, longest(reports), tests);
+  const universes = caseUniverses(root, tests, allFiles);
+  const mapped = mapMeasuredCases(longestCases(reports), universes);
+  const mergedCases = mergeCases(before.cases, mapped.cases, universes);
   await writeAtomically(
     resolve(root, suite.timings),
-    timingsText(merged.timings),
+    timingsText(merged.timings, mergedCases.cases),
   );
-  const unmatched = [...new Set(reports.flatMap((r) => r.unmatched))].sort(
-    byCodeUnit,
-  );
+  const unmatched = [
+    ...new Set([...reports.flatMap((r) => r.unmatched), ...mapped.unmapped]),
+  ].sort(byCodeUnit);
   if (unmatched.length > 0) {
     const shown = unmatched.slice(0, SHOWN_UNMATCHED).map(quoted).join(", ");
     const more = unmatched.length - SHOWN_UNMATCHED;
@@ -315,6 +462,11 @@ export async function recordCommand(
     new: merged.added,
     kept: merged.kept,
     dropped: merged.dropped,
+    cases: {
+      recorded: mergedCases.recorded,
+      new: mergedCases.added,
+      dropped: mergedCases.dropped,
+    },
     totalMs,
   };
   if (flags.has("--json")) {

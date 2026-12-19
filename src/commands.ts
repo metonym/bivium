@@ -131,6 +131,7 @@ function shardSummaries(
     const timings = sharding.timings[name];
     if (shards === undefined || timings === undefined) return [];
     const files = shards.reduce((sum, shard) => sum + shard.files.length, 0);
+    const unique = new Set(shards.flatMap((shard) => shard.files)).size;
     const count = plural(shards.length, "shard");
     const cold = sharding.cold.has(name);
     if (files === 0) return [{ name, summary: count, where: "", shards, cold }];
@@ -144,7 +145,7 @@ function shardSummaries(
       typeof spec === "object"
         ? `${SEPARATOR}target ${duration(spec.targetMs)}, max ${spec.max}`
         : "";
-    const timed = `${timings.timed} of ${plural(files, "file")} timed`;
+    const timed = `${timings.timed} of ${plural(unique, "file")} timed`;
     return [
       {
         name,
@@ -404,9 +405,15 @@ export function outputEntry(name: string, value: string): string {
 
 // The files joined by spaces, as `<suite>-tests` joins them, so a job
 // passes `${{ matrix.files }}` where it passed the selection.
-function matrixOf(shards: readonly { shard: number; files: string[] }[]) {
+function matrixOf(
+  shards: readonly { shard: number; files: string[]; cases: string[] }[],
+) {
   return JSON.stringify(
-    shards.map(({ shard, files }) => ({ shard, files: files.join(" ") })),
+    shards.map(({ shard, files, cases }) => ({
+      shard,
+      files: files.join(" "),
+      cases: cases.join(" "),
+    })),
   );
 }
 

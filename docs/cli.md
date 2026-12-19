@@ -257,6 +257,15 @@ which counts its hooks and setup, or the sum of its test cases'
 when no suite gives one.
 In Playwright's report, it's the sum of every attempt in every project,
 retries included, since the shard spent that time.
+A spec's title also names its test's case when the test is a sweep:
+the case path itself, or the one case path ending with the title,
+as a sweep that registers one test per fixture page titles each test by
+its page's file name.
+A title no case, or two cases, match is left out
+and named with the unmatched paths.
+Each case's duration is recorded beside the files in the timings file,
+smoothed and dropped as files are, and `plan` splits a sweep's cases
+across its shards by them, an unrecorded case at their median.
 
 A report names files as its runner saw them,
 relative to where it ran or absolute, so each path is read as:
@@ -304,7 +313,7 @@ piped, or for a coding agent, the path is whole and there's no `✓`.
 | `ok` | `true`; a failure exits 2 with `error` instead |
 | `suite`, `timings` | the suite, and its timings file |
 | `reports` | each report: `{ file, format, tests }`, the format `junit` or `playwright`, and how many of the suite's tests it has |
-| `summary` | `{ tests, recorded, new, kept, dropped, totalMs }`: the suite's tests, those measured, those with no entry before, those kept unmeasured, the entries dropped, and the file's total |
+| `summary` | `{ tests, recorded, new, kept, dropped, cases, totalMs }`: the suite's tests, those measured, those with no entry before, those kept unmeasured, the entries dropped, the sweep cases' recorded, new and dropped counts, and the file's total |
 | `unmatched` | the paths the reports name that no test of the suite has |
 
 `record` exits 2, and leaves the timings file as it was,

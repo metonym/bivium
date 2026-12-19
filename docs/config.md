@@ -206,9 +206,13 @@ and `bun test --update-timings` writes:
 ```
 
 Each key is a test's repository path; each value is milliseconds.
+A sweep test's cases may also be recorded beside `files`, as `cases`:
+`{ "<test>": { "<case>": <ms> } }`, by `bivium record` from a
+Playwright report.
 A Bun suite run from the repository root can pass the same file to
 `--timings` and refresh it with `--update-timings`.
-A test with no entry counts as the median of the suite's recorded ones.
+A test with no entry counts as the median of the suite's recorded ones,
+and a sweep case with no entry as the median of the recorded cases.
 A missing file is a cold start: every test counts the same,
 so a count splits by file count, and a target takes `max` shards
 until a run records durations.
@@ -236,8 +240,8 @@ a test the reports don't have keeps its value,
 and an entry for a file that isn't a test of the suite goes.
 `bun test --update-timings` writes the same file for a Bun suite,
 each value as the last run measured it.
-A test file is split whole: its [cases](#cases) all run in the shard
-that has it.
+A sweep test's [cases](#cases) split across shards by their recorded
+durations, and the file runs in each shard that has its cases.
 
 ## What the graph reads
 

@@ -51,6 +51,9 @@ export interface Plan {
   // Per suite, when one of its tests runs only some cases: every case its
   // selected tests run, the list `run` hands the command.
   caseLists: Map<string, string[]>;
+  // Per suite, each selected sweep test → every case it has, recorded
+  // or not: what splitting its cases across shards must partition.
+  caseUniverses: Record<string, Record<string, string[]>>;
   // The changed scripts whose edit only some dependents can observe, a
   // line per file, and the seal on each walk.
   edits: string[];
@@ -262,7 +265,27 @@ export function orphanOf(
 interface Cases {
   some: Record<string, string[]>;
   totals: Map<string, number>;
+  universes: Record<string, string[]>;
   list?: string[];
+}
+
+// Every case a sweep test has, because shards splitting its
+// cases must partition cases no run has recorded yet too.
+function sweepUniverse(
+  graph: Graph,
+  nodes: readonly string[],
+  test: string,
+): string[] | undefined {
+  const patterns = graph.get(test)?.cases;
+  if (!patterns) return undefined;
+  const all = nodes.filter(
+    (node) =>
+      node !== test &&
+      !node.startsWith("pkg:") &&
+      !node.includes("#") &&
+      patterns.some((re) => re.test(node)),
+  );
+  return all.length > 0 ? all : undefined;
 }
 
 // A test that declares `@depends-on-each` runs only the cases a change
@@ -281,19 +304,14 @@ function selectCases(
 ): Cases {
   const some: Record<string, string[]> = {};
   const totals = new Map<string, number>();
+  const universes: Record<string, string[]> = {};
   const listed = new Set<string>();
   for (const test of selected) {
     const deps = graph.get(test);
-    const patterns = deps?.cases;
-    if (!deps || !patterns) continue;
-    const all = nodes.filter(
-      (node) =>
-        node !== test &&
-        !node.startsWith("pkg:") &&
-        !node.includes("#") &&
-        patterns.some((re) => re.test(node)),
-    );
-    if (all.length === 0) continue;
+    if (!deps) continue;
+    const all = sweepUniverse(graph, nodes, test);
+    if (all === undefined) continue;
+    universes[test] = all;
     const hits =
       deps.unknown.length === 0 && !reachedOtherwise(test, new Set(all))
         ? all.filter((node) => reached.has(node))
@@ -305,8 +323,8 @@ function selectCases(
     for (const node of hits.length > 0 ? hits : all) listed.add(node);
   }
   return Object.keys(some).length > 0
-    ? { some, totals, list: sorted(listed) }
-    : { some, totals };
+    ? { some, totals, universes, list: sorted(listed) }
+    : { some, totals, universes };
 }
 
 // `graph` must be the head revision's: a changed file it lacks counts
@@ -413,13 +431,21 @@ export function planTests(
   const full = new Set(causes.flatMap((cause) => cause.suites));
   const suites: Record<string, Selection> = {};
   const cases: Record<string, Record<string, string[]>> = {};
+  const caseUniverses: Record<string, Record<string, string[]>> = {};
   const caseTotals = new Map<string, number>();
   const caseLists = new Map<string, string[]>();
   let unknown: string[] | undefined;
   for (const suite of config.suites) {
     cases[suite.name] = {};
+    caseUniverses[suite.name] = {};
     if (full.has(suite.name)) {
       suites[suite.name] = { mode: "all" };
+      const universes: Record<string, string[]> = {};
+      for (const test of tests.get(suite.name) ?? []) {
+        const universe = sweepUniverse(graph, nodes, test);
+        if (universe !== undefined) universes[test] = universe;
+      }
+      caseUniverses[suite.name] = universes;
       continue;
     }
     const shared = affected(suite.types);
@@ -484,6 +510,7 @@ export function planTests(
       },
     );
     cases[suite.name] = chosen.some;
+    caseUniverses[suite.name] = chosen.universes;
     for (const [test, total] of chosen.totals) caseTotals.set(test, total);
     if (chosen.list) caseLists.set(suite.name, chosen.list);
   }
@@ -510,6 +537,7 @@ export function planTests(
     cases,
     caseTotals,
     caseLists,
+    caseUniverses,
     edits: editNotes,
     sealed,
   };

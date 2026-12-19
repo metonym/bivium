@@ -218,6 +218,11 @@ export interface Shard {
   /** Its number, from 1. */
   shard: number;
   files: string[];
+  /**
+   * The sweep cases this shard runs, when a test's cases were split
+   * across shards. Empty when no test's cases were split.
+   */
+  cases: string[];
   /** The sum of its files' recorded durations, the median for the rest. */
   estimatedMs: number;
 }

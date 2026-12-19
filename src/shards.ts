@@ -12,6 +12,8 @@ import { byCodeUnit } from "./sorted.ts";
 import type { Shard, ShardTarget, ShardTimings } from "./types.ts";
 
 const TIMINGS_SHAPE = `{ "version": 1, "files": { "<path>": <ms> } }`;
+// A timings file may also carry `cases` beside `files`: each sweep
+// test's case durations, for splitting shards by case.
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -19,6 +21,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 interface Timings {
   recorded: Map<string, number>;
+  // Recorded case durations, by test then case path. Empty when the
+  // file (or an older writer) has none.
+  cases: Map<string, Map<string, number>>;
   // What's wrong with a file that's there but unreadable, which is then
   // read as empty.
   problem?: string;
@@ -29,6 +34,7 @@ interface Timings {
 export function parseTimings(text: string): Timings {
   const invalid = (what: string) => ({
     recorded: new Map<string, number>(),
+    cases: new Map<string, Map<string, number>>(),
     problem: `${what} (expected ${TIMINGS_SHAPE})`,
   });
   let value: unknown;
@@ -47,7 +53,25 @@ export function parseTimings(text: string): Timings {
     }
     recorded.set(path, ms);
   }
-  return { recorded };
+  const cases = new Map<string, Map<string, number>>();
+  if (value.cases !== undefined) {
+    if (!isRecord(value.cases)) return invalid("cases is not an object");
+    for (const [test, byCase] of Object.entries(value.cases)) {
+      if (!isRecord(byCase))
+        return invalid(`cases for ${JSON.stringify(test)} is not an object`);
+      const durations = new Map<string, number>();
+      for (const [kase, ms] of Object.entries(byCase)) {
+        if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) {
+          return invalid(
+            `case ${JSON.stringify(kase)} of ${JSON.stringify(test)} has no duration in milliseconds`,
+          );
+        }
+        durations.set(kase, ms);
+      }
+      cases.set(test, durations);
+    }
+  }
+  return { recorded, cases };
 }
 
 function hasCode(error: unknown, code: string): boolean {
@@ -66,9 +90,14 @@ export async function loadTimings(
   try {
     text = await readFile(resolve(root, suite.timings), "utf-8");
   } catch (error) {
-    if (hasCode(error, "ENOENT")) return { recorded: new Map() };
+    if (hasCode(error, "ENOENT"))
+      return { recorded: new Map(), cases: new Map() };
     const why = error instanceof Error ? error.message : String(error);
-    return { recorded: new Map(), problem: `unreadable: ${why}` };
+    return {
+      recorded: new Map(),
+      cases: new Map(),
+      problem: `unreadable: ${why}`,
+    };
   }
   return parseTimings(text);
 }
@@ -89,10 +118,25 @@ export function timingsWarning(
 
 interface Durations {
   recorded: ReadonlyMap<string, number>;
+  // Recorded case durations, by test then case path.
+  recordedCases: ReadonlyMap<string, ReadonlyMap<string, number>>;
   // What a file with no recorded duration counts as.
   medianMs: number;
+  // What a sweep case with no recorded duration counts as: the median
+  // of the suite's recorded cases, or 1 with none.
+  caseMedianMs: number;
   // Whether no test of the suite has a recorded duration.
   cold: boolean;
+}
+
+function medianOf(values: number[]): number {
+  if (values.length === 0) return 1;
+  const sorted = [...values].sort((a, b) => a - b);
+  const middle = sorted.length >> 1;
+  const upper = sorted[middle] ?? 1;
+  return sorted.length % 2 === 1
+    ? upper
+    : ((sorted[middle - 1] ?? 1) + upper) / 2;
 }
 
 // The median of the suite's recorded tests, so a deleted test's stale
@@ -100,46 +144,73 @@ interface Durations {
 export function durationsOf(
   tests: readonly string[],
   recorded: ReadonlyMap<string, number>,
+  recordedCases: ReadonlyMap<string, ReadonlyMap<string, number>> = new Map(),
 ): Durations {
   const known = tests.flatMap((test) => {
     const ms = recorded.get(test);
     return ms === undefined ? [] : [ms];
   });
-  if (known.length === 0) return { recorded, medianMs: 1, cold: true };
-  known.sort((a, b) => a - b);
-  const middle = known.length >> 1;
-  const upper = known[middle] ?? 1;
-  const medianMs =
-    known.length % 2 === 1 ? upper : ((known[middle - 1] ?? 1) + upper) / 2;
-  return { recorded, medianMs, cold: false };
+  const knownCases = tests.flatMap((test) => {
+    const byCase = recordedCases.get(test);
+    return byCase === undefined ? [] : [...byCase.values()];
+  });
+  return {
+    recorded,
+    recordedCases,
+    medianMs: medianOf(known),
+    caseMedianMs: medianOf(knownCases),
+    cold: known.length === 0 && knownCases.length === 0,
+  };
 }
 
 interface Timed {
   file: string;
   ms: number;
+  // The sweep case this item is, when the file's cases were split.
+  casePath?: string;
 }
 
 // Longest first; equal durations by path, so the same input always gives
 // the same order. A file costs at least 1 ms: at 0, every file would
-// land on the first shard and leave the rest empty.
+// land on the first shard and leave the rest empty. A file whose split
+// cases are given contributes one item per case instead of one for the
+// file, priced by case; its own fixed cost is in none of them.
 function timedLongestFirst(
   files: readonly string[],
-  recorded: ReadonlyMap<string, number>,
-  medianMs: number,
+  { recorded, recordedCases, medianMs, caseMedianMs }: Durations,
+  casesByFile?: ReadonlyMap<string, readonly string[]>,
 ): Timed[] {
-  return files
-    .map((file) => ({
-      file,
-      ms: Math.max(1, recorded.get(file) ?? medianMs),
-    }))
-    .sort((a, b) => b.ms - a.ms || byCodeUnit(a.file, b.file));
+  const timed: Timed[] = [];
+  for (const file of files) {
+    const split = casesByFile?.get(file);
+    if (split !== undefined && split.length > 0) {
+      for (const casePath of split) {
+        timed.push({
+          file,
+          ms: Math.max(
+            1,
+            recordedCases.get(file)?.get(casePath) ?? caseMedianMs,
+          ),
+          casePath,
+        });
+      }
+    } else {
+      timed.push({ file, ms: Math.max(1, recorded.get(file) ?? medianMs) });
+    }
+  }
+  return timed.sort(
+    (a, b) =>
+      b.ms - a.ms ||
+      byCodeUnit(a.file, b.file) ||
+      byCodeUnit(a.casePath ?? "", b.casePath ?? ""),
+  );
 }
 
 export function longestFirst(
   files: readonly string[],
-  { recorded, medianMs }: Durations,
+  durations: Durations,
 ): string[] {
-  return timedLongestFirst(files, recorded, medianMs).map(({ file }) => file);
+  return timedLongestFirst(files, durations).map(({ file }) => file);
 }
 
 // perf[shards]: a linear scan for the least-loaded shard, O(files ×
@@ -149,17 +220,25 @@ function assign(timed: readonly Timed[], count: number): Shard[] {
   const shards: Shard[] = Array.from({ length: count }, (_, i) => ({
     shard: i + 1,
     files: [],
+    cases: [],
     estimatedMs: 0,
   }));
-  for (const { file, ms } of timed) {
+  const placed = shards.map(() => new Set<string>());
+  for (const { file, ms, casePath } of timed) {
     let least = shards[0];
-    for (const shard of shards) {
+    let at = 0;
+    for (const [i, shard] of shards.entries()) {
       if (least === undefined || shard.estimatedMs < least.estimatedMs) {
         least = shard;
+        at = i;
       }
     }
     if (least === undefined) break;
-    least.files.push(file);
+    if (!placed[at]?.has(file)) {
+      placed[at]?.add(file);
+      least.files.push(file);
+    }
+    if (casePath !== undefined) least.cases.push(casePath);
     least.estimatedMs += ms;
   }
   return shards;
@@ -190,16 +269,17 @@ function countFor(timed: readonly Timed[], spec: ShardTarget): number {
 // a run records its durations.
 export function splitShards(
   files: readonly string[],
-  { recorded, medianMs, cold }: Durations,
+  durations: Durations,
   spec: number | ShardTarget,
+  casesByFile?: ReadonlyMap<string, readonly string[]>,
 ): Shard[] {
   if (files.length === 0) return [];
-  const timed = timedLongestFirst(files, recorded, medianMs);
+  const timed = timedLongestFirst(files, durations, casesByFile);
   // An empty shard would hand its runner no files, and most runners then
   // run every test.
   const count =
-    typeof spec === "number" || cold
-      ? Math.min(typeof spec === "number" ? spec : spec.max, files.length)
+    typeof spec === "number" || durations.cold
+      ? Math.min(typeof spec === "number" ? spec : spec.max, timed.length)
       : countFor(timed, spec);
   return assign(timed, count).map((shard) => ({
     ...shard,
@@ -237,12 +317,30 @@ export async function shardPlan(
         : selection?.mode === "all"
           ? tests
           : [];
-    const durations = durationsOf(tests, recorded);
+    const recordedCases =
+      loaded[i]?.cases ?? new Map<string, Map<string, number>>();
+    const durations = durationsOf(tests, recorded, recordedCases);
     if (durations.cold) sharding.cold.add(suite.name);
+    // A sweep file's selected cases split like files: the subset the
+    // plan chose, else every case it has, recorded or not, else every
+    // recorded case when the plan has no universe for it.
+    const subset = plan.cases[suite.name] ?? {};
+    const universes = plan.caseUniverses[suite.name] ?? {};
+    const casesByFile = new Map<string, string[]>();
+    for (const file of files) {
+      const recordedForFile = recordedCases.get(file);
+      const chosen =
+        subset[file] ??
+        universes[file] ??
+        (recordedForFile ? [...recordedForFile.keys()] : undefined);
+      if (chosen !== undefined && chosen.length > 0)
+        casesByFile.set(file, chosen);
+    }
     sharding.shards[suite.name] = splitShards(
       files,
       durations,
       suite.shards ?? 1,
+      casesByFile,
     );
     sharding.timings[suite.name] = {
       file: suite.timings,

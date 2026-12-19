@@ -10,6 +10,10 @@ export interface ReportDurations {
   format: ReportFormat;
   // Milliseconds per test, by the repository path `toTest` gave.
   durationsMs: Map<string, number>;
+  // Playwright only: milliseconds per spec title, by test file. A sweep
+  // test's spec title names its case, which `record` maps onto the
+  // case path the title matches.
+  casesMs: Map<string, Map<string, number>>;
   // What the report names that `toTest` placed nowhere: a path, or a
   // suite's name when it gives no path.
   unmatched: string[];
@@ -266,7 +270,12 @@ const records = (value: unknown): Record<string, unknown>[] =>
 // Every attempt counts, since a retry takes its shard's time too.
 function addPlaywright(
   report: Record<string, unknown>,
-  add: (path: string, file: string, ms: number) => void,
+  add: (
+    path: string,
+    file: string,
+    title: string | undefined,
+    ms: number,
+  ) => void,
 ) {
   const config = report.config;
   const rootDir =
@@ -295,7 +304,13 @@ function addPlaywright(
           }
         }
       }
-      add(rootDir === undefined ? file : posix.join(rootDir, file), file, ms);
+      const title = typeof spec.title === "string" ? spec.title : undefined;
+      add(
+        rootDir === undefined ? file : posix.join(rootDir, file),
+        file,
+        title,
+        ms,
+      );
     }
     for (const inner of records(suite.suites)) visit(inner);
   };
@@ -309,9 +324,15 @@ const BOM = /^﻿/;
 export function parseReport(text: string, toTest: ToTest): ReportDurations {
   const start = text.replace(BOM, "").trimStart();
   const durationsMs = new Map<string, number>();
+  const casesMs = new Map<string, Map<string, number>>();
   const unmatched = new Set<string>();
   const add = (test: string, ms: number) =>
     durationsMs.set(test, (durationsMs.get(test) ?? 0) + ms);
+  const addCase = (test: string, title: string, ms: number) => {
+    const byTitle = casesMs.get(test) ?? new Map<string, number>();
+    casesMs.set(test, byTitle);
+    byTitle.set(title, (byTitle.get(title) ?? 0) + ms);
+  };
   if (start.startsWith("<")) {
     const root = parseXml(start);
     if (root.name !== "testsuites" && root.name !== "testsuite") {
@@ -319,7 +340,12 @@ export function parseReport(text: string, toTest: ToTest): ReportDurations {
     }
     const placed = place(root, { files: [], names: [] }, toTest);
     addJunit(placed, undefined, add, (label) => unmatched.add(label));
-    return { format: "junit", durationsMs, unmatched: [...unmatched] };
+    return {
+      format: "junit",
+      durationsMs,
+      casesMs,
+      unmatched: [...unmatched],
+    };
   }
   if (start.startsWith("{")) {
     let report: unknown;
@@ -334,12 +360,20 @@ export function parseReport(text: string, toTest: ToTest): ReportDurations {
     if (!isRecord(report) || !Array.isArray(report.suites)) {
       throw new Error("JSON, but not Playwright's report: it has no suites");
     }
-    addPlaywright(report, (path, file, ms) => {
+    addPlaywright(report, (path, file, title, ms) => {
       const test = toTest(path);
       if (test === undefined) unmatched.add(file);
-      else add(test, ms);
+      else {
+        add(test, ms);
+        if (title !== undefined && title !== "") addCase(test, title, ms);
+      }
     });
-    return { format: "playwright", durationsMs, unmatched: [...unmatched] };
+    return {
+      format: "playwright",
+      durationsMs,
+      casesMs,
+      unmatched: [...unmatched],
+    };
   }
   throw new Error("neither JUnit XML nor Playwright's JSON report");
 }
