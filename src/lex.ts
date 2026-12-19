@@ -145,10 +145,23 @@ const VI_CALLS = new Set([
   "importMock",
 ]);
 
+// Jest's and bun:test's names for vi's calls are edges for the same
+// reason: bun test runs both, and since Bun 1.5 hoists jest.mock() too.
+const JEST_CALLS = new Set([
+  "mock",
+  "doMock",
+  "unmock",
+  "requireActual",
+  "requireMock",
+  "createMockFromModule",
+]);
+
+const BUN_MOCK_CALLS = new Set(["module"]);
+
 const CALL_IMPORT = 0; // `import()`, `require()`: unknown if not literal
 const CALL_PROPERTY = 1; // `x.require()`: a literal counts, nothing else
 const CALL_MOCK = 2; // `vi.mock()`: unknown if not literal, never a disk read
-const CALL_ACTUAL = 3; // `vi.importActual()`: may read the disk
+const CALL_ACTUAL = 3; // `vi.importActual()`, `jest.requireActual()`: may read the disk
 
 /* eslint-disable no-restricted-syntax -- the cursor over the one file being
    lexed, kept in module variables on the hot path; openFile resets it */
@@ -455,25 +468,38 @@ function isWordAt(start: number, stop: number, word: string) {
 }
 
 // Words with a handler keyword's length and first letter: `vi`, `Bun`,
-// `goto`, `import`, `export`, `require`. They all reach the handlers
-// through one call. The JIT compiles the main loop early in a run, and a
-// branch it hasn't seen taken by then drops the loop back to a slower tier
-// when it is, until it recompiles; rare keywords each had their own.
+// `goto`, `jest`, `mock`, `import`, `export`, `require`. They all reach
+// the handlers through one call. The JIT compiles the main loop early in a
+// run, and a branch it hasn't seen taken by then drops the loop back to a
+// slower tier when it is, until it recompiles; rare keywords each had
+// their own.
 const KEYWORD_SHAPE = new Uint8Array(8 << 7);
-for (const word of ["vi", "Bun", "goto", "import", "export", "require"]) {
+for (const word of [
+  "vi",
+  "Bun",
+  "goto",
+  "jest",
+  "mock",
+  "import",
+  "export",
+  "require",
+]) {
   KEYWORD_SHAPE[(word.length << 7) | word.charCodeAt(0)] = 1;
 }
 
 function keyword(c: number, i: number, j: number, property: boolean) {
   switch (j - i) {
     case 2:
-      if (src.charCodeAt(i + 1) === 105) vi(j);
+      if (src.charCodeAt(i + 1) === 105) vi(j, VI_CALLS);
       break;
     case 3:
       if (src.startsWith("Bun", i)) bun(j);
       break;
     case 4:
-      if (property && src.startsWith("goto", i)) goto(j);
+      if (property) {
+        if (src.startsWith("goto", i)) goto(j);
+      } else if (c === 106 && src.startsWith("jest", i)) vi(j, JEST_CALLS);
+      else if (c === 109 && src.startsWith("mock", i)) vi(j, BUN_MOCK_CALLS);
       break;
     case 6:
       if (!property) {
@@ -1096,13 +1122,13 @@ function requireAt(j: number, property: boolean) {
   if (src.charCodeAt(k) === 40) call(k, property ? CALL_PROPERTY : CALL_IMPORT);
 }
 
-function vi(j: number) {
+function vi(j: number, calls: ReadonlySet<string>) {
   const p = skipTrivia(j);
   if (src.charCodeAt(p) !== 46) return;
   const q = skipTrivia(p + 1);
   const r = identEnd(q);
   const name = src.slice(q, r);
-  if (!VI_CALLS.has(name)) return;
+  if (!calls.has(name)) return;
   let s = skipTrivia(r);
   if (src.charCodeAt(s) === 60) {
     s = genericEnd(s);
@@ -1113,7 +1139,12 @@ function vi(j: number) {
     s = skipTrivia(s);
   }
   if (src.charCodeAt(s) === 40) {
-    call(s, name === "importActual" ? CALL_ACTUAL : CALL_MOCK);
+    call(
+      s,
+      name === "importActual" || name === "requireActual"
+        ? CALL_ACTUAL
+        : CALL_MOCK,
+    );
   }
 }
 

@@ -46,7 +46,7 @@ node for a package, or an unknown:
 | A missing `x.js` or `x.jsx` | Its TypeScript source, as TypeScript reads it: `x.ts`, `x.tsx` or `x.d.ts`, through any path, alias or `exports` target |
 | A missing `x.mjs` or `x.cjs` | `x.mts` or `x.d.mts`; `x.cts` or `x.d.cts` |
 | A value import that finds only a declaration file (`x.d.ts`) | Unknown: what runs isn't in the graph |
-| `vi.mock()`, `vi.importActual()` and the rest of the family | Edges |
+| `vi.mock()`, `vi.importActual()` and the rest of the family; Jest's `jest.mock()`, `jest.requireActual()` and the rest; bun:test's `mock.module()` | Edges |
 | `import.meta.glob()` | Edges to every matching file, including one a change adds |
 | JSDoc `@type {import("x")}` and `@import` | Edges, since TypeScript reads them |
 | `%sveltekit.assets%/x` in a SvelteKit `app.html` | An edge to `static/x` in the project: the nearest directory with a `svelte.config.*` or a `package.json`. `%sveltekit.head%`, `%sveltekit.body%` and the rest aren't references |

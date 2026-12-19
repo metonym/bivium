@@ -664,7 +664,7 @@ On 2, the JSON has `error.kind` and `error.code`.
 
 | Edge | Spelled by |
 | --- | --- |
-| `import` | any other import: static, dynamic, `require()` or `vi.mock()` |
+| `import` | any other import: static, dynamic, `require()`, `vi.mock()`, `jest.mock()` or `mock.module()` |
 | `type` | an `import type`, `export type … from`, a JSDoc type, or an edge to or from a declaration file |
 | `setup` | a suite's setup file |
 | `goto` | a page `page.goto()` opens |
