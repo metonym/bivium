@@ -219,10 +219,12 @@ export interface Shard {
   shard: number;
   files: string[];
   /**
-   * The sweep cases this shard runs, when a test's cases were split
-   * across shards. Empty when no test's cases were split.
+   * The sweep cases this shard runs, by the test file each belongs
+   * to, when a test's cases were split across shards. Two sweeps can
+   * share a universe, so a flat list would merge theirs into one.
+   * Empty when no test's cases were split.
    */
-  cases: string[];
+  cases: Record<string, string[]>;
   /** The sum of its files' recorded durations, the median for the rest. */
   estimatedMs: number;
 }

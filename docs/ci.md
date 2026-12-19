@@ -310,9 +310,11 @@ and [`bivium record`](cli.md#record) merges every shard's into the
 timings file.
 For a Playwright suite `e2e`, whose `e2e-matrix`
 and `e2e-shards` the plan job passes on as it does `unit`'s.
-Each matrix entry names its shard's sweep cases in `cases`
-(empty when none were split), which the job writes to its cases file
-as above:
+Each matrix entry names its shard's sweep cases in `cases`,
+an object mapping each sweep test file to its cases on this shard,
+space-joined (`{}` when none were split).
+A job writes each test's entry to that test's cases file;
+a suite with one sweep test writes that entry, as here:
 
 ```yaml
   e2e:
@@ -338,7 +340,7 @@ as above:
             export BIVIUM_CASES="$RUNNER_TEMP/cases.txt"
           fi
         env:
-          CASES: ${{ matrix.cases }}
+          CASES: ${{ matrix.cases['e2e/sweep.test.ts'] }}
       - run: bunx playwright test --reporter=json ${{ matrix.files }}
         env:
           PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/report.json

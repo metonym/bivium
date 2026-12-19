@@ -257,8 +257,9 @@ which counts its hooks and setup, or the sum of its test cases'
 when no suite gives one.
 In Playwright's report, it's the sum of every attempt in every project,
 retries included, since the shard spent that time.
-A spec's title also names its test's case when the test is a sweep:
-the case path itself, or the one case path ending with the title,
+A test's title also names its case when the test is a sweep,
+in either report: the case path itself,
+or the one case path ending with the title,
 as a sweep that registers one test per fixture page titles each test by
 its page's file name.
 A title no case, or two cases, match is left out

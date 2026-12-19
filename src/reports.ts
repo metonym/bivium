@@ -10,8 +10,8 @@ export interface ReportDurations {
   format: ReportFormat;
   // Milliseconds per test, by the repository path `toTest` gave.
   durationsMs: Map<string, number>;
-  // Playwright only: milliseconds per spec title, by test file. A sweep
-  // test's spec title names its case, which `record` maps onto the
+  // Milliseconds per test title, by test file, from either format: a
+  // sweep test's title names its case, which `record` maps onto the
   // case path the title matches.
   casesMs: Map<string, Map<string, number>>;
   // What the report names that `toTest` placed nowhere: a path, or a
@@ -231,19 +231,26 @@ function secondsAsMs(element: XmlElement): number | undefined {
 
 // A test's time is its outermost suite's, which counts its hooks and
 // setup and, for concurrent cases, the wall time rather than their sum;
-// its cases' times add up only where no suite of its gives one.
+// its cases' times add up only where no suite of its gives one. A
+// case's own time is recorded either way, since splitting prices cases
+// one by one.
 function addJunit(
   placed: Placed,
   covered: string | undefined,
   add: (test: string, ms: number) => void,
+  addCase: (test: string, title: string, ms: number) => void,
   miss: (label: string) => void,
 ) {
   const { element, test } = placed;
   if (element.name === "testcase") {
     const ms = secondsAsMs(element);
+    const name = element.attributes.get("name");
     if (test === undefined) {
       if (placed.label !== undefined) miss(placed.label);
-    } else if (test !== covered && ms !== undefined) add(test, ms);
+    } else if (ms !== undefined) {
+      if (test !== covered) add(test, ms);
+      if (name !== undefined && name !== "") addCase(test, name, ms);
+    }
     return;
   }
   const file = element.attributes.get("file");
@@ -252,7 +259,7 @@ function addJunit(
   const claims = test !== undefined && test !== covered && ms !== undefined;
   if (claims) add(test, ms);
   for (const child of placed.children) {
-    addJunit(child, claims ? test : covered, add, miss);
+    addJunit(child, claims ? test : covered, add, addCase, miss);
   }
 }
 
@@ -339,7 +346,7 @@ export function parseReport(text: string, toTest: ToTest): ReportDurations {
       throw new Error(`XML, but not JUnit: its root is <${root.name}>`);
     }
     const placed = place(root, { files: [], names: [] }, toTest);
-    addJunit(placed, undefined, add, (label) => unmatched.add(label));
+    addJunit(placed, undefined, add, addCase, (label) => unmatched.add(label));
     return {
       format: "junit",
       durationsMs,

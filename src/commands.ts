@@ -404,15 +404,23 @@ export function outputEntry(name: string, value: string): string {
 }
 
 // The files joined by spaces, as `<suite>-tests` joins them, so a job
-// passes `${{ matrix.files }}` where it passed the selection.
+// passes `${{ matrix.files }}` where it passed the selection. Cases
+// stay grouped by their test file, each list joined by spaces, so two
+// sweeps on one shard never read as one merged list.
 function matrixOf(
-  shards: readonly { shard: number; files: string[]; cases: string[] }[],
+  shards: readonly {
+    shard: number;
+    files: string[];
+    cases: Record<string, string[]>;
+  }[],
 ) {
   return JSON.stringify(
     shards.map(({ shard, files, cases }) => ({
       shard,
       files: files.join(" "),
-      cases: cases.join(" "),
+      cases: Object.fromEntries(
+        Object.entries(cases).map(([test, list]) => [test, list.join(" ")]),
+      ),
     })),
   );
 }

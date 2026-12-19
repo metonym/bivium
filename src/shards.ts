@@ -220,7 +220,7 @@ function assign(timed: readonly Timed[], count: number): Shard[] {
   const shards: Shard[] = Array.from({ length: count }, (_, i) => ({
     shard: i + 1,
     files: [],
-    cases: [],
+    cases: {},
     estimatedMs: 0,
   }));
   const placed = shards.map(() => new Set<string>());
@@ -238,7 +238,11 @@ function assign(timed: readonly Timed[], count: number): Shard[] {
       placed[at]?.add(file);
       least.files.push(file);
     }
-    if (casePath !== undefined) least.cases.push(casePath);
+    if (casePath !== undefined) {
+      const own = least.cases[file] ?? [];
+      own.push(casePath);
+      least.cases[file] = own;
+    }
     least.estimatedMs += ms;
   }
   return shards;
