@@ -39,13 +39,14 @@ export interface SuiteConfig {
   pages?: Globs;
   /**
    * Files whose change runs the whole suite: a second harness, a
-   * runner config.
+   * runner config. So does a new version of a package they load.
    */
   wiring?: Globs;
   /**
    * Files the runner loads before every test (Vitest and Jest `setupFiles`,
    * Mocha `--require`, Playwright `globalSetup`): every test of the suite
-   * depends on them, and on what they import.
+   * depends on them, and on what they import. `pkg:<name>` is a package it
+   * loads by name, as Bun's `preload` can.
    */
   setup?: Globs;
   /**
@@ -251,9 +252,9 @@ export interface ShardTimings {
 export interface FullRunCause<Suite extends string = string> {
   /**
    * `self`: the selector's own file changed. `wiring`: a suite's `wiring`
-   * file. `outside`: a file outside the roots. `lockfile`: a lockfile
-   * added, deleted, unreadable, or with changed settings. `package`: a
-   * changed package no test imports.
+   * file, or a package one loads. `outside`: a file outside the roots.
+   * `lockfile`: a lockfile added, deleted, unreadable, or with changed
+   * settings. `package`: a changed package no test imports.
    * `orphan`: a file under a suite's `root` no test of it reaches.
    * `narrower`: a narrower that couldn't decide.
    */

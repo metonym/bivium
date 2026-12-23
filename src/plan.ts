@@ -365,10 +365,13 @@ export function planTests(
   const bumped =
     packages && packageFiles.length > 0
       ? packageSeeds(graph, config, packages, packageFiles)
-      : { seeds: new Map<string, string>(), notes: [], reasons: [] };
+      : { seeds: new Map<string, string>(), notes: [], reasons: [], wired: [] };
   const all = config.suites.map((suite) => suite.name);
   for (const unused of bumped.reasons) {
     causes.push({ kind: "package", suites: all, ...unused });
+  }
+  for (const { suite, ...cause } of bumped.wired) {
+    causes.push({ kind: "wiring", suites: [suite], ...cause });
   }
   const seeds = [
     ...relevant,

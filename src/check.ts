@@ -18,7 +18,7 @@ import {
 } from "./locate.ts";
 import { isPackageFile } from "./lockfile.ts";
 import { orphanOf } from "./plan.ts";
-import { aliasPath } from "./resolve.ts";
+import { aliasPath, DEP_FIELDS } from "./resolve.ts";
 import { type Extraction, finish } from "./scan.ts";
 import { sorted } from "./sorted.ts";
 import { type SpelledPath, spelledPaths } from "./spelled.ts";
@@ -387,10 +387,15 @@ function problemsOf(
 // while some test's hits.
 function configProblems(
   config: ResolvedConfig,
-  { graph, listed }: Computed,
+  { graph, listed, packages }: Computed,
   filters: Filters,
 ): Problems {
   const file = config.file ?? "the config";
+  const isDeclared = (name: string) =>
+    config.external.has(name) ||
+    [...packages.values()].some((json) =>
+      DEP_FIELDS.some((field) => json[field]?.[name] !== undefined),
+    );
   const found: Problems = { dead: [], outside: [] };
   const entries = [
     ...config.generated.map((map) => ["edges", map] as const),
@@ -429,6 +434,19 @@ function configProblems(
     for (const glob of suite.setup) {
       const matches = matchesOf([globToRegExp(glob)], listed);
       problemsOf(file, "setup", glob, matches, filters, found);
+    }
+    for (const node of suite.setupPackages) {
+      if (isDeclared(node.slice("pkg:".length))) continue;
+      found.dead.push({
+        node: file,
+        kind: "setup",
+        glob: node,
+        problem: "matches nothing",
+        matches: 0,
+        ignored: 0,
+        examples: [],
+        fix: "fix the name: no package.json declares it",
+      });
     }
   }
   return found;

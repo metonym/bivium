@@ -213,6 +213,9 @@ A `package.json` whose only change is to its dependencies,
 when the lockfile records them the same way,
 counts as those packages changing.
 
+A package a suite's [`setup`](config.md#setup-and-wiring) names selects
+every test of the suite, and one its `wiring` files load runs the suite.
+
 A changed package can also be used in ways the graph can't see:
 a CLI a test spawns, a runner, a type package.
 So when a change reaches a package that a `package.json` declares

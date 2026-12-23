@@ -45,6 +45,8 @@ export interface ResolvedSuite {
   // Setup files, and the globs as written, which `check` reports.
   isSetup: Matcher;
   setup: string[];
+  // `setup`'s packages, as the graph's `pkg:` nodes.
+  setupPackages: string[];
   isNonInput: Matcher;
   output: string;
   // Whether a type-only edge can select its tests.
@@ -182,6 +184,16 @@ function timingsOf(suite: string): string {
   return `.bivium/timings/${suite}.json`;
 }
 
+function isPackageNode(entry: string): boolean {
+  return entry.startsWith("pkg:");
+}
+
+function setupFiles(suite: SuiteConfig): string[] {
+  return list(suite.setup, []).filter((entry) => !isPackageNode(entry));
+}
+
+const PACKAGE_NODE = /^pkg:(?:@[\w.~-]+\/)?[\w.~-]+$/;
+
 export function resolveConfig(config: Config): ResolvedConfig {
   const names = Object.keys(config.suites);
   if (names.length === 0) throw new Error("bivium config: no suites");
@@ -198,8 +210,9 @@ export function resolveConfig(config: Config): ResolvedConfig {
       })),
       isPage: matcher(suite.pages),
       isWiring: matcher(suite.wiring),
-      isSetup: matcher(suite.setup),
-      setup: list(suite.setup, []),
+      isSetup: matcher(setupFiles(suite)),
+      setup: setupFiles(suite),
+      setupPackages: list(suite.setup, []).filter(isPackageNode),
       isNonInput: matcher(suite.nonInputs),
       output: suite.output ?? `${name}-tests`,
       types: suite.types ?? true,
@@ -398,6 +411,21 @@ function checkSuite(name: string, value: unknown): SuiteConfig {
     throw new Error(`bivium config: suite ${name} has no tests`);
   }
   const globs = "a glob or a list of globs";
+  const wiring = field(value, "wiring", isGlobs, at, globs);
+  const named = list(wiring, []).find(isPackageNode);
+  if (named !== undefined) {
+    throw new Error(
+      `bivium config: ${at}wiring takes files, not ${named}: name a package the runner loads in setup`,
+    );
+  }
+  const setup = field(value, "setup", isGlobs, at, globs);
+  for (const entry of list(setup, []).filter(isPackageNode)) {
+    if (!PACKAGE_NODE.test(entry)) {
+      throw new Error(
+        `bivium config: ${at}setup names ${entry}: write the package's name alone, as in pkg:svelte or pkg:@scope/name`,
+      );
+    }
+  }
   return {
     tests,
     ...optional("run", field(value, "run", isString, at, "a command")),
@@ -408,8 +436,8 @@ function checkSuite(name: string, value: unknown): SuiteConfig {
       field(value, "urls", isGlobsRecord, at, "a map of URL patterns"),
     ),
     ...optional("pages", field(value, "pages", isGlobs, at, globs)),
-    ...optional("wiring", field(value, "wiring", isGlobs, at, globs)),
-    ...optional("setup", field(value, "setup", isGlobs, at, globs)),
+    ...optional("wiring", wiring),
+    ...optional("setup", setup),
     ...optional("nonInputs", field(value, "nonInputs", isGlobs, at, globs)),
     ...optional(
       "output",

@@ -3,7 +3,7 @@ import { posix } from "node:path";
 import { mapLimit } from "./bounded.ts";
 import type { ResolvedConfig } from "./config.ts";
 import { READS_IN_FLIGHT } from "./git.ts";
-import { type Graph, reaches } from "./graph.ts";
+import { affectedBy, type Graph, reaches } from "./graph.ts";
 import { byCodeUnit, sorted } from "./sorted.ts";
 import { parseYaml } from "./yaml.ts";
 
@@ -548,6 +548,8 @@ interface PackageSeeds {
   // A line per package no test imports that a change reaches, and the
   // package: these run everything.
   reasons: { package: string; file: string; message: string }[];
+  // A line per suite a change reaches through a file that wires it.
+  wired: { suite: string; file: string; message: string }[];
 }
 
 // The `pkg:` nodes the changes of `files` seed. A changed package seeds
@@ -562,7 +564,15 @@ export function packageSeeds(
   diff: PackageDiff,
   files: readonly string[],
 ): PackageSeeds {
-  const result: PackageSeeds = { seeds: new Map(), notes: [], reasons: [] };
+  const result: PackageSeeds = {
+    seeds: new Map(),
+    notes: [],
+    reasons: [],
+    wired: [],
+  };
+  // invariant: seeded package → the lockfile or `package.json` it
+  // changed in.
+  const sources = new Map<string, string>();
   // Whether a test may load the package other than by an import: run it,
   // or name it in a config. With `loadedByName` set, only a package with
   // an executable or one it lists; without it, any.
@@ -619,6 +629,7 @@ export function packageSeeds(
       if (imported) {
         through.push(user);
         if (!result.seeds.has(node)) {
+          sources.set(user, change.file);
           result.seeds.set(
             node,
             user === name ? detail : `${detail}, which ${user} depends on`,
@@ -651,6 +662,24 @@ export function packageSeeds(
     result.notes.push(
       others.length === 0 ? detail : `${detail}, through ${shown}${rest}`,
     );
+  }
+  for (const [user, file] of sources) {
+    if (unused.has(user)) continue;
+    const node = `pkg:${user}`;
+    for (const suite of config.suites) {
+      const reached = affectedBy(graph, [node], {
+        includeUnknown: false,
+        types: suite.types,
+        opaque: suite.isNonInput,
+      });
+      const [wiring] = sorted([...reached].filter(suite.isWiring));
+      if (wiring === undefined) continue;
+      result.wired.push({
+        suite: suite.name,
+        file,
+        message: `${result.seeds.get(node)}, and ${wiring}, which wires the ${suite.name} suite, loads ${user}`,
+      });
+    }
   }
   for (const user of sorted(unused.keys())) {
     const [first, ...more] = unused.get(user) ?? [];

@@ -351,8 +351,11 @@ export function graphFrom(
   // Every test of a suite depends on its setup files, as the runner loads
   // them first.
   for (const suite of config.suites) {
-    const setup = paths.filter(suite.isSetup);
+    const setup = [...paths.filter(suite.isSetup), ...suite.setupPackages];
     if (setup.length === 0) continue;
+    for (const node of suite.setupPackages) {
+      if (!graph.has(node)) graph.set(node, leaf());
+    }
     for (const path of paths) {
       const deps = suite.isTest(path) ? graph.get(path) : undefined;
       if (!deps) continue;

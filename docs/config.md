@@ -117,8 +117,25 @@ Vitest and Jest `setupFiles`, Mocha `--require`,
 Playwright `globalSetup`.
 Every test of the suite depends on them and on what they import.
 
+The runner may load a package by name instead of a file,
+as Bun's `preload` or Jest's `setupFiles` can.
+Name it in `setup` after `pkg:`, so a new version of it,
+or of what it depends on, runs every test:
+
+```toml
+# bunfig.toml
+[test]
+preload = ["svelte-bun/register", "./tests/setup-tests.ts"]
+```
+
+```ts
+setup: ["pkg:svelte-bun", "tests/setup-tests.ts"],
+```
+
 `wiring` is for files whose change runs the whole suite,
 such as a second harness or a runner config.
+So does a new version of a package they load,
+directly or through the files they import.
 
 ### `nonInputs`
 
