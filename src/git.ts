@@ -90,6 +90,8 @@ export interface Revision {
   // Every path the listing names, under the roots or not: what a declared
   // glob can match. Unsorted.
   listed: RepoPath[];
+  // The listed paths git doesn't track.
+  untracked: ReadonlySet<string>;
   // Changed against the merge base, plus untracked files.
   changed: string[];
   // The changed paths added or deleted since the merge base, untracked
@@ -467,6 +469,9 @@ export async function readRevision(
   // The index's ids hold for these files without reading them, under the
   // roots or not, since a narrower's globs may reach past the roots.
   const indexed = new Map<RepoPath, GitOid>();
+  // A submodule's commit, or a link's own blob, for one that can't be read
+  // as a file: without it, a bump would have the same id, none.
+  const linked = new Map<RepoPath, GitOid>();
   for (const line of entries) {
     const entry = INDEX_ENTRY.exec(line);
     if (!entry) {
@@ -496,6 +501,7 @@ export async function readRevision(
       tag === "H" &&
       (mode === "100644" || mode === "100755");
     if (clean) indexed.set(path, oid);
+    if (mode === "160000" || mode === "120000") linked.set(path, oid);
     // A submodule is a directory, never a file the graph reads.
     if (mode === "160000" || !underRoots(path)) continue;
     files.add(path);
@@ -510,6 +516,7 @@ export async function readRevision(
     // Untracked files come out of order.
     files: sorted(files),
     listed,
+    untracked: new Set(untracked),
     changed,
     layout,
     mergeBase,
@@ -530,7 +537,9 @@ export async function readRevision(
         if (known !== undefined) return Promise.resolve(known);
         let pending = hashed.get(path);
         if (pending === undefined) {
-          pending = hashFile(join(cwd, path));
+          pending = hashFile(join(cwd, path)).then(
+            (oid) => oid ?? linked.get(path),
+          );
           hashed.set(path, pending);
         }
         return pending;

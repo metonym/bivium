@@ -61,6 +61,7 @@ a set of test files and the command that runs them.
 | `output` | The step output `plan --github` writes | `<name>-tests` |
 | `timings` | The file of each test's recorded duration | `.bivium/timings/<name>.json` |
 | `shards` | How many CI jobs to split the selection into | none |
+| `results` | `"shadow"`: keep a store of which tests passed on which inputs | no store |
 
 ### `run`
 
@@ -267,6 +268,47 @@ A sweep test's [cases](#cases) split across shards by their recorded
 durations, and the file runs in each shard that has its cases.
 A shard's `cases` keeps each sweep's cases under its own test file,
 since two sweeps can share one universe of cases.
+
+### `results`
+
+With `results: "shadow"`, bivium remembers which tests passed,
+and on which inputs, in `.bivium/results/<name>.json`.
+[`bivium record`](cli.md#record) writes the store from a run's reports,
+and [`bivium plan`](cli.md#plan) says how many of the selected tests
+already passed on the same inputs:
+
+```text
+unit results: 41 of 60 selected tests already passed on the same inputs; all run (shadow)
+```
+
+Every selected test still runs.
+The number is what skipping them would save,
+and `record` names each test that failed on inputs it had passed on,
+which is what skipping it would have missed.
+
+A test's inputs are its key, a hash of:
+
+- the test and every file it reaches, by the graph `plan` walks,
+  a sweep's [cases](#cases) included;
+- every lockfile, `package.json` and `tsconfig.json`;
+- every file whose change runs the whole suite:
+  `wiring` and what it imports, `self`, files outside `roots`,
+  and files under `root` that no test reaches;
+- the suite's `run` command, the runtime's version,
+  and the platform and architecture.
+
+A pass is stored only for a test file that ran whole and clean:
+not one with a failure, a retry, or no case that passed,
+nor a sweep that ran some of its cases.
+A test that reaches a file whose dependencies bivium can't read has no
+key, so it's never stored.
+A key can't hold what the graph can't see, such as the network,
+the clock or an environment variable.
+
+A stored pass goes after 90 days, or when the test fails on the same
+inputs; the store keeps the newest 10,000.
+A change to the store selects nothing.
+[CI](ci.md#stored-results) has the workflow.
 
 ## What the graph reads
 

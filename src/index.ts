@@ -20,5 +20,6 @@ export type {
   ShardTarget,
   ShardTimings,
   SuiteConfig,
+  SuiteResults,
   Tree,
 } from "./types.ts";

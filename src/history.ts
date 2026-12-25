@@ -394,6 +394,7 @@ export async function commitRevision(
   return {
     files: sorted(files),
     listed: [...tree.keys()],
+    untracked: new Set(),
     changed: diffed,
     layout,
     mergeBase: () => Promise.resolve(parent),

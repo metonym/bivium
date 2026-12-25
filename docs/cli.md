@@ -97,6 +97,7 @@ Options:
 | `narrowed` | what each [narrower](api.md#narrowers) returned |
 | `shards` | per suite with `shards`, its shards: `[{ shard, files, estimatedMs }]`, the files longest first |
 | `timings` | per suite with `shards`, what balanced them: `{ file, timed, medianMs, problem? }`, the timings file, how many of the split files it has, what a file without an entry counts as, and what's wrong with a file that doesn't parse |
+| `results` | per suite with [`results`](config.md#results), what its store has of the selection: `{ file, selected, passed, problem? }`, the store, how many tests are selected, those that already passed on the same inputs, and what's wrong with a store that doesn't parse; every selected test still runs |
 
 ```sh
 bivium plan origin/main --json
@@ -316,6 +317,19 @@ piped, or for a coding agent, the path is whole and there's no `✓`.
 | `reports` | each report: `{ file, format, tests }`, the format `junit` or `playwright`, and how many of the suite's tests it has |
 | `summary` | `{ tests, recorded, new, kept, dropped, cases, totalMs }`: the suite's tests, those measured, those with no entry before, those kept unmeasured, the entries dropped, the sweep cases' recorded, new and dropped counts, and the file's total |
 | `unmatched` | the paths the reports name that no test of the suite has |
+| `results` | for a suite with `results`: `{ file, stored, left, missed, problem? }`, the store, the tests stored, those that ran and weren't, and those that failed on inputs they had passed on |
+
+For a suite with [`results`](config.md#results),
+`record` also stores each test that passed, by its inputs,
+and says how many it stored and left out.
+Pass it every report of the run, from the checkout the tests ran in:
+a report it isn't given can hold a failure it then can't see.
+A test that failed on inputs it had passed on is named on stderr,
+and its stored pass goes:
+
+```text
+bivium record: tests/a.test.ts failed on inputs it passed on before: skipping it would have missed this
+```
 
 `record` exits 2, and leaves the timings file as it was,
 for a report it can't read (`BV_REPORT_UNREADABLE`),

@@ -54,6 +54,9 @@ export interface ResolvedSuite {
   // Repository-relative, as changed files are.
   timings: string;
   shards?: number | ShardTarget;
+  results?: "shadow";
+  // Repository-relative, whether or not `results` is set.
+  resultsFile: string;
 }
 
 export interface ResolvedNarrower {
@@ -184,6 +187,11 @@ function timingsOf(suite: string): string {
   return `.bivium/timings/${suite}.json`;
 }
 
+// Not in `.bivium/cache`, since the extraction cache owns that folder.
+function resultsOf(suite: string): string {
+  return `.bivium/results/${suite}.json`;
+}
+
 function isPackageNode(entry: string): boolean {
   return entry.startsWith("pkg:");
 }
@@ -218,12 +226,16 @@ export function resolveConfig(config: Config): ResolvedConfig {
       types: suite.types ?? true,
       timings: normalizeRoot(suite.timings ?? timingsOf(name)),
       ...optional("shards", suite.shards),
+      ...optional("results", suite.results),
+      resultsFile: resultsOf(name),
     }),
   );
-  // A timings file records how long tests took, which no test observes,
-  // and CI restores it untracked before planning: a change to it is
-  // ignored, or it would run every suite.
-  const timings = new Set(suites.map((suite) => suite.timings));
+  // bivium's own records of past runs, which no test observes, and CI
+  // restores untracked before planning: a change to one is ignored, or it
+  // would run every suite.
+  const records = new Set(
+    suites.flatMap((suite) => [suite.timings, suite.resultsFile]),
+  );
   const ignored = matcher(config.ignore);
   const narrowers = (config.narrowers ?? []).map(
     (narrower): ResolvedNarrower => {
@@ -246,7 +258,7 @@ export function resolveConfig(config: Config): ResolvedConfig {
     suites,
     narrowers,
     roots: list(config.roots, ["."]).map(normalizeRoot),
-    isIgnored: (path) => timings.has(path) || ignored(path),
+    isIgnored: (path) => records.has(path) || ignored(path),
     // `{ "@/": "src/" }` means `@/x` → `src/x`, as Vite reads it.
     alias: Object.entries(config.alias ?? {})
       .map(([key, path]): [string, string] => [
@@ -340,6 +352,7 @@ const SUITE_KEYS = new Set([
   "types",
   "timings",
   "shards",
+  "results",
 ]);
 const SHARD_KEYS = new Set(["targetMs", "max"]);
 const NARROWER_KEYS = new Set(["name", "match", "opaque", "suites", "narrow"]);
@@ -446,7 +459,12 @@ function checkSuite(name: string, value: unknown): SuiteConfig {
     ...optional("types", field(value, "types", isBoolean, at, "a boolean")),
     ...optional("timings", field(value, "timings", isString, at, "a path")),
     ...optional("shards", shardsOf(value.shards, at)),
+    ...optional("results", field(value, "results", isShadow, at, '"shadow"')),
   };
+}
+
+function isShadow(value: unknown): value is "shadow" {
+  return value === "shadow";
 }
 
 // compat: GitHub Actions runs at most 256 jobs from one matrix.

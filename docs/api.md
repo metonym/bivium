@@ -44,6 +44,7 @@ except `schemaVersion` and `config`:
 | `narrowed` | what each narrower that ran returned, as `{ name, result }` |
 | `shards` | per suite with [`shards`](config.md#shards-and-timings), its selection split: `Shard[]`, each `{ shard, files, cases, estimatedMs }` |
 | `timings` | per suite with `shards`, what balanced them: `{ file, timed, medianMs, problem? }` |
+| `results` | per suite with [`results`](config.md#results), what its store has of the selection: `{ file, selected, passed, problem? }` |
 
 On failure, `plan()` throws a `BiviumError`,
 whose `code` and `kind` are the CLI's

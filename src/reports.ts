@@ -6,6 +6,23 @@ import { posix } from "node:path";
 
 type ReportFormat = "junit" | "playwright";
 
+// How a test file's run went, the worst of its cases. `unproven` when the
+// report doesn't show it passing: no case ran, or the run broke off.
+export type Outcome = "passed" | "unproven" | "flaky" | "failed";
+
+const WORST_LAST: readonly Outcome[] = [
+  "passed",
+  "unproven",
+  "flaky",
+  "failed",
+];
+
+export function worse(a: Outcome | undefined, b: Outcome): Outcome {
+  return a !== undefined && WORST_LAST.indexOf(a) > WORST_LAST.indexOf(b)
+    ? a
+    : b;
+}
+
 export interface ReportDurations {
   format: ReportFormat;
   // Milliseconds per test, by the repository path `toTest` gave.
@@ -14,6 +31,10 @@ export interface ReportDurations {
   // sweep test's title names its case, which `record` maps onto the
   // case path the title matches.
   casesMs: Map<string, Map<string, number>>;
+  // How each test the report has went, and the titles that passed: a
+  // skipped case has a duration too.
+  outcomes: Map<string, Outcome>;
+  passedCases: Map<string, Set<string>>;
   // What the report names that `toTest` placed nowhere: a path, or a
   // suite's name when it gives no path.
   unmatched: string[];
@@ -229,6 +250,61 @@ function secondsAsMs(element: XmlElement): number | undefined {
   return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : undefined;
 }
 
+const FAILED = new Set(["failure", "error"]);
+// compat: bun test and Surefire keep the attempts a retry got past.
+const FLAKY = new Set([
+  "flakyFailure",
+  "flakyError",
+  "rerunFailure",
+  "rerunError",
+]);
+
+function outcomeOf(element: XmlElement): Outcome | "skipped" {
+  const names = element.children.map(({ name }) => name);
+  if (names.some((name) => FAILED.has(name))) return "failed";
+  if (names.some((name) => FLAKY.has(name))) return "flaky";
+  return names.includes("skipped") ? "skipped" : "passed";
+}
+
+const countOf = (element: XmlElement, name: string) =>
+  Number(element.attributes.get(name) ?? 0) || 0;
+
+interface Outcomes {
+  set: (test: string, outcome: Outcome) => void;
+  pass: (test: string, title: string) => void;
+  // A failure that belongs to no test the report names.
+  unplaced: () => void;
+}
+
+// Whether each test's cases passed, and how many failures the cases of
+// `placed` account for. A suite that counts more than they do had one in
+// no case, such as a hook's, so its test failed; when no test can be
+// named, nothing in the report is proven.
+//
+// compat: bun test reports a file that doesn't parse as a suite with no
+// case and no failure, so a test passes only when a case of it did.
+function readOutcomes(placed: Placed, into: Outcomes): number {
+  const { element, test, children } = placed;
+  if (element.name === "testcase") {
+    const outcome = outcomeOf(element);
+    if (test !== undefined && outcome !== "skipped") {
+      into.set(test, outcome);
+      const title = element.attributes.get("name");
+      if (outcome === "passed" && title) into.pass(test, title);
+    }
+    return outcome === "failed" ? 1 : 0;
+  }
+  const inside = children.reduce(
+    (sum, child) => sum + readOutcomes(child, into),
+    0,
+  );
+  const counted = countOf(element, "failures") + countOf(element, "errors");
+  if (counted <= inside) return inside;
+  if (test === undefined) into.unplaced();
+  else into.set(test, "failed");
+  return counted;
+}
+
 // A test's time is its outermost suite's, which counts its hooks and
 // setup and, for concurrent cases, the wall time rather than their sum;
 // its cases' times add up only where no suite of its gives one. A
@@ -275,6 +351,20 @@ const records = (value: unknown): Record<string, unknown>[] =>
 // `suites`; a spec's `file` is relative to `config.rootDir`, and each test
 // (one per project) has a result per attempt, `duration` in milliseconds.
 // Every attempt counts, since a retry takes its shard's time too.
+//
+// spec: a test's `status` is its outcome: `expected`, `unexpected`,
+// `flaky` or `skipped`. A test the run never got to, or was stopped in, is
+// `skipped` too, though its `expectedStatus` isn't.
+function playwrightOutcome(test: Record<string, unknown>): Outcome | "skipped" {
+  const results = records(test.results);
+  if (test.status === "unexpected") return "failed";
+  if (test.status === "flaky" || results.length > 1) return "flaky";
+  if (test.status === "expected" && results.length === 1) return "passed";
+  return test.status === "skipped" && test.expectedStatus === "skipped"
+    ? "skipped"
+    : "unproven";
+}
+
 function addPlaywright(
   report: Record<string, unknown>,
   add: (
@@ -282,6 +372,7 @@ function addPlaywright(
     file: string,
     title: string | undefined,
     ms: number,
+    outcomes: (Outcome | "skipped")[],
   ) => void,
 ) {
   const config = report.config;
@@ -317,6 +408,7 @@ function addPlaywright(
         file,
         title,
         ms,
+        records(spec.tests).map(playwrightOutcome),
       );
     }
     for (const inner of records(suite.suites)) visit(inner);
@@ -332,6 +424,18 @@ export function parseReport(text: string, toTest: ToTest): ReportDurations {
   const start = text.replace(BOM, "").trimStart();
   const durationsMs = new Map<string, number>();
   const casesMs = new Map<string, Map<string, number>>();
+  const outcomes = new Map<string, Outcome>();
+  const passedCases = new Map<string, Set<string>>();
+  const setOutcome = (test: string, outcome: Outcome) =>
+    outcomes.set(test, worse(outcomes.get(test), outcome));
+  const passCase = (test: string, title: string) => {
+    const titles = passedCases.get(test) ?? new Set<string>();
+    passedCases.set(test, titles);
+    titles.add(title);
+  };
+  const distrust = () => {
+    for (const test of outcomes.keys()) setOutcome(test, "unproven");
+  };
   const unmatched = new Set<string>();
   const add = (test: string, ms: number) =>
     durationsMs.set(test, (durationsMs.get(test) ?? 0) + ms);
@@ -347,10 +451,21 @@ export function parseReport(text: string, toTest: ToTest): ReportDurations {
     }
     const placed = place(root, { files: [], names: [] }, toTest);
     addJunit(placed, undefined, add, addCase, (label) => unmatched.add(label));
+    let unplaced = false;
+    readOutcomes(placed, {
+      set: setOutcome,
+      pass: passCase,
+      unplaced: () => {
+        unplaced = true;
+      },
+    });
+    if (unplaced) distrust();
     return {
       format: "junit",
       durationsMs,
       casesMs,
+      outcomes,
+      passedCases,
       unmatched: [...unmatched],
     };
   }
@@ -367,18 +482,26 @@ export function parseReport(text: string, toTest: ToTest): ReportDurations {
     if (!isRecord(report) || !Array.isArray(report.suites)) {
       throw new Error("JSON, but not Playwright's report: it has no suites");
     }
-    addPlaywright(report, (path, file, title, ms) => {
+    addPlaywright(report, (path, file, title, ms, ran) => {
       const test = toTest(path);
       if (test === undefined) unmatched.add(file);
       else {
         add(test, ms);
         if (title !== undefined && title !== "") addCase(test, title, ms);
+        for (const outcome of ran)
+          if (outcome !== "skipped") setOutcome(test, outcome);
+        if (title && ran.length > 0 && ran.every((one) => one === "passed"))
+          passCase(test, title);
       }
     });
+    // An error outside any test, such as a file that didn't load.
+    if (records(report.errors).length > 0) distrust();
     return {
       format: "playwright",
       durationsMs,
       casesMs,
+      outcomes,
+      passedCases,
       unmatched: [...unmatched],
     };
   }

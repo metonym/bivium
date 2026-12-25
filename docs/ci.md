@@ -395,6 +395,66 @@ A Bun suite can use `record` too:
 `bun test --reporter=junit --reporter-outfile=report.xml` writes a
 report it reads.
 
+## Stored results
+
+A second push to a pull request reruns every test the branch's changes
+reach, though most passed on the push before.
+A suite with [`results: "shadow"`](config.md#results) counts them:
+`plan` reads the store the last push saved, and `record` adds to it.
+Every selected test still runs.
+
+The plan job restores the store before it plans,
+in the `plan` job above:
+
+```yaml
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .bivium/results
+          key: bivium-results-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: bivium-results-
+```
+
+Each test job uploads its report on a pull request too, pass or fail,
+and one job records them all:
+
+```yaml
+  results:
+    needs: e2e
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .bivium/results
+          key: bivium-results-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: bivium-results-
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: report-e2e-*
+          path: reports
+      - run: bunx --bun bivium record e2e reports/*/report.json
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .bivium/results
+          key: bivium-results-${{ github.run_id }}-${{ github.run_attempt }}
+```
+
+Only pull requests save a store, since a pull request's tests reach
+files only it has changed: no other branch has run them on the
+same inputs.
+GitHub keeps a cache a `pull_request` run saves to that pull request,
+so a fork can't store a pass for anyone else.
+Don't save the store from `pull_request_target` or `workflow_run`:
+those save it for the default branch, where every branch restores it.
+
+The key holds the runtime's version, so plan and record on the same one,
+or no stored pass ever matches.
+
 ## What a plan costs
 
 Measured on an Apple M-series laptop under load

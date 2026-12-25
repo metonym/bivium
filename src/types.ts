@@ -87,6 +87,13 @@ export interface SuiteConfig {
    * selected files. Default: no shards.
    */
   shards?: number | ShardTarget;
+  /**
+   * `"shadow"` keeps a store of which tests passed on which inputs, in
+   * `.bivium/results/<name>.json`: `bivium record` writes it, and
+   * `bivium plan` says how many selected tests it has a pass of. Every
+   * selected test still runs. Default: no store.
+   */
+  results?: "shadow";
 }
 
 /** How many shards: the fewest that keep each within `targetMs`. */
@@ -248,6 +255,21 @@ export interface ShardTimings {
   problem?: string;
 }
 
+/** What a suite's result store has of its selection. */
+export interface SuiteResults {
+  /** The suite's store, repository-relative. */
+  file: string;
+  /** How many tests are selected. */
+  selected: number;
+  /**
+   * The selected tests that already passed on the same inputs. They
+   * still run.
+   */
+  passed: string[];
+  /** What's wrong with a store that doesn't parse, then read as empty. */
+  problem?: string;
+}
+
 /** Why some suites run in full, for a program to act on. */
 export interface FullRunCause<Suite extends string = string> {
   /**
@@ -333,6 +355,8 @@ export interface PlanResult<Suite extends string = string> {
   shards: Partial<Record<Suite, Shard[]>>;
   /** Each suite with `shards` → what its shards were balanced by. */
   timings: Partial<Record<Suite, ShardTimings>>;
+  /** Each suite with `results` → what its store has of the selection. */
+  results: Partial<Record<Suite, SuiteResults>>;
 }
 
 /** A tree a narrower reads files from. */

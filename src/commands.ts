@@ -22,7 +22,7 @@ import {
 } from "node:path";
 
 import { type Args, json, type Out, usageError } from "./args.ts";
-import { type Computed, computePlan, prepare } from "./compute.ts";
+import { type Computed, computePlan, prepare, resultsOf } from "./compute.ts";
 import type { ResolvedConfig, ResolvedSuite } from "./config.ts";
 import { environment, githubOutputPath, nowMs } from "./env.ts";
 import { BiviumError, didYouMean } from "./errors.ts";
@@ -54,7 +54,7 @@ import {
   truncatePath,
   truncateWords,
 } from "./terminal.ts";
-import type { FullRunCause, Selection, Shard } from "./types.ts";
+import type { FullRunCause, Selection, Shard, SuiteResults } from "./types.ts";
 
 const WHITESPACE = /\s+/;
 const CASES_VARIABLE = "BIVIUM_CASES";
@@ -114,6 +114,17 @@ function caseNotes({ plan }: Computed, only?: string): string[] {
   );
 }
 
+// A line per suite whose store was read, while it's only watched.
+function resultNotes(results: Readonly<Record<string, SuiteResults>>) {
+  return Object.entries(results).flatMap(([name, { selected, passed }]) =>
+    selected === 0
+      ? []
+      : [
+          `${name} results: ${passed.length} of ${plural(selected, "selected test")} already passed on the same inputs; all run (shadow)`,
+        ],
+  );
+}
+
 // One wording for the terminal and the text format, so the two say the
 // same: with none timed, the split is by count whatever the config asks.
 function shardSummaries(
@@ -160,7 +171,11 @@ function shardSummaries(
 
 function logPlan(
   computed: Computed,
-  sharded?: { config: ResolvedConfig; sharding: Sharding },
+  sharded?: {
+    config: ResolvedConfig;
+    sharding: Sharding;
+    results: Readonly<Record<string, SuiteResults>>;
+  },
 ) {
   const { plan, narrowed } = computed;
   for (const reason of plan.reasons) console.log(`Full run: ${reason}`);
@@ -178,7 +193,8 @@ function logPlan(
     logSelection(`${name} tests`, selection, total, plan.full.includes(name));
   }
   if (sharded === undefined) return;
-  const { config, sharding } = sharded;
+  const { config, sharding, results } = sharded;
+  for (const line of resultNotes(results)) console.log(line);
   for (const { name, summary, where, shards, cold } of shardSummaries(
     config,
     sharding,
@@ -328,6 +344,7 @@ async function showPlan(
   config: ResolvedConfig,
   computed: Computed,
   sharding: Sharding,
+  results: Readonly<Record<string, SuiteResults>>,
 ) {
   const { paint } = out;
   const { plan, narrowed } = computed;
@@ -358,6 +375,7 @@ async function showPlan(
         ? [`${narrower.name}: ${result.note}`]
         : [],
     ),
+    ...resultNotes(results),
   ];
   lines.push(...notes.map((note) => paint.dim(truncateWords(note, MEASURE))));
   const table = countTable(paint, computed);
@@ -693,6 +711,14 @@ export async function runCommand(
         out.io.writeError(timingsWarning("plan", suite, problem));
       }
     }
+    const results = await resultsOf(root, config, computed);
+    for (const { file, problem } of Object.values(results)) {
+      if (problem !== undefined) {
+        out.io.writeError(
+          `bivium plan: ${file}: ${problem}; read as empty. Delete it, or let bivium record write it anew\n`,
+        );
+      }
+    }
     if (flags.has("--json")) {
       const { suites, cases, reasons, causes, totals, packages } =
         computed.plan;
@@ -715,13 +741,14 @@ export async function runCommand(
           narrowed,
           shards: sharding.shards,
           timings: sharding.timings,
+          results,
         }),
       );
     } else if (out.io.stdout && !out.agent && !flags.has("--list")) {
-      await showPlan(out, base, config, computed, sharding);
+      await showPlan(out, base, config, computed, sharding, results);
     } else {
       await logContext(base, config, computed);
-      logPlan(computed, { config, sharding });
+      logPlan(computed, { config, sharding, results });
     }
     if (output !== undefined) writeOutputs(output, config, computed, sharding);
     return 0;

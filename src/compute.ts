@@ -56,6 +56,7 @@ import type {
   GraphView,
   PlanOptions,
   PlanResult,
+  SuiteResults,
   Tree,
 } from "./types.ts";
 
@@ -128,6 +129,12 @@ export interface Computed {
   extractions: Map<string, Extraction>;
   // Every file the repository lists, which a declared glob can match.
   listed: string[];
+  // Of those, the ones git doesn't track.
+  untracked: ReadonlySet<string>;
+  // Every `tsconfig.json` read, and the files their `extends` name.
+  tsconfigFiles: string[];
+  // The blob ids of what's planned.
+  ids: BlobIds;
   // Files the lexer couldn't read, which the regex extractor read instead.
   fallbacks: Map<string, string>;
   extracted: { cached: number; read: number };
@@ -549,6 +556,9 @@ export async function computePlan(
     unparsedTsconfigs: ts.unparsed,
     extractions,
     listed: revision.listed,
+    untracked: revision.untracked,
+    tsconfigFiles: [...ts.sources.values()].flat(),
+    ids: revision.headIds,
     fallbacks: new Map(
       [...extractions].flatMap(([file, extraction]) =>
         extraction.fallback === undefined ? [] : [[file, extraction.fallback]],
@@ -557,6 +567,17 @@ export async function computePlan(
     extracted,
     planFor,
   };
+}
+
+// Loaded only for a config that asks, since a plan without it needs none.
+export async function resultsOf(
+  root: string,
+  config: ResolvedConfig,
+  computed: Computed,
+): Promise<Record<string, SuiteResults>> {
+  if (config.suites.every((suite) => suite.results === undefined)) return {};
+  const { readResults } = await import("./results.ts");
+  return readResults(root, config, computed);
 }
 
 interface Prepared {
@@ -619,6 +640,7 @@ export async function plan(options: PlanOptions = {}): Promise<PlanResult> {
     mergeBase: true,
   });
   const { shards, timings } = await shardPlan(root, config, computed.plan);
+  const results = await resultsOf(root, config, computed);
   return {
     suites: computed.plan.suites,
     cases: computed.plan.cases,
@@ -635,5 +657,6 @@ export async function plan(options: PlanOptions = {}): Promise<PlanResult> {
     })),
     shards,
     timings,
+    results,
   };
 }

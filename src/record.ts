@@ -6,12 +6,20 @@ import { dirname, posix, resolve } from "node:path";
 
 import { type Args, json, type Out, usageError } from "./args.ts";
 import { findSuite } from "./commands.ts";
-import { prepare } from "./compute.ts";
+import { computePlan, prepare } from "./compute.ts";
+import type { ResolvedConfig, ResolvedSuite } from "./config.ts";
+import { nowMs } from "./env.ts";
 import { BiviumError, type BiviumErrorCode } from "./errors.ts";
 import { listFiles } from "./git.ts";
 import { globToRegExp } from "./glob.ts";
 import { duration } from "./human.ts";
-import { parseReport, type ReportDurations, type ToTest } from "./reports.ts";
+import {
+  type Outcome,
+  parseReport,
+  type ReportDurations,
+  type ToTest,
+  worse,
+} from "./reports.ts";
 import { extract, formatOf, SCANNED } from "./scan.ts";
 import { loadTimings } from "./shards.ts";
 import { byCodeUnit } from "./sorted.ts";
@@ -372,6 +380,82 @@ async function writeAtomically(path: string, text: string) {
   }
 }
 
+// Which tests this run proves pass whole. A sweep does only when the
+// reports have every case passing, since a run of some of its cases reads
+// the same as a run of all of them.
+function provenOutcomes(
+  reports: readonly ReportDurations[],
+  universes: ReadonlyMap<string, readonly string[]>,
+): Map<string, Outcome> {
+  const outcomes = new Map<string, Outcome>();
+  const titles = new Map<string, Map<string, number>>();
+  for (const report of reports) {
+    for (const [test, outcome] of report.outcomes)
+      outcomes.set(test, worse(outcomes.get(test), outcome));
+    for (const [test, passed] of report.passedCases) {
+      const into = titles.get(test) ?? new Map<string, number>();
+      titles.set(test, into);
+      for (const title of passed) into.set(title, 0);
+    }
+  }
+  const { cases } = mapMeasuredCases(titles, universes);
+  for (const [test, universe] of universes) {
+    if (outcomes.get(test) !== "passed") continue;
+    const passed = cases.get(test);
+    if (!universe.every((kase) => passed?.has(kase)))
+      outcomes.set(test, "unproven");
+  }
+  return outcomes;
+}
+
+interface StoredResults {
+  file: string;
+  stored: number;
+  // Tests that ran and weren't stored: failed, flaky, not shown to pass
+  // whole, or with inputs bivium can't read.
+  left: number;
+  // Tests that failed on inputs the store had a pass of: what skipping
+  // them would have missed.
+  missed: string[];
+  problem?: string;
+}
+
+async function storeResults(
+  root: string,
+  config: ResolvedConfig,
+  suite: ResolvedSuite,
+  outcomes: ReadonlyMap<string, Outcome>,
+): Promise<StoredResults> {
+  const { inputKeys, loadStore, mergeStore, storeText } =
+    await import("./results.ts");
+  const [computed, { store, problem }] = await Promise.all([
+    computePlan(root, "HEAD", config, { narrowers: false }),
+    loadStore(root, suite),
+  ]);
+  const ran = [...outcomes.keys()];
+  const { keys } = await inputKeys(config, suite, computed, ran);
+  const passed = new Map<string, string>();
+  const failed: string[] = [];
+  const missed: string[] = [];
+  for (const [test, key] of keys) {
+    const outcome = outcomes.get(test);
+    if (outcome === "passed") passed.set(test, key);
+    if (outcome === "failed" || outcome === "flaky") failed.push(key);
+    if (outcome === "failed" && store.has(key)) missed.push(test);
+  }
+  await writeAtomically(
+    resolve(root, suite.resultsFile),
+    storeText(mergeStore(store, passed, failed, nowMs())),
+  );
+  return {
+    file: suite.resultsFile,
+    stored: passed.size,
+    left: ran.length - passed.size,
+    missed: missed.sort(byCodeUnit),
+    ...(problem !== undefined && { problem }),
+  };
+}
+
 const SHOWN_UNMATCHED = 3;
 // The fewest columns a cut path keeps, so its file name still shows.
 const MIN_PATH = 16;
@@ -455,6 +539,25 @@ export async function recordCommand(
       `bivium record: left out ${plural(unmatched.length, "path")} no test of suite "${suite.name}" has: ${shown}${more > 0 ? `, ${more} more` : ""}\n`,
     );
   }
+  const results =
+    suite.results === undefined
+      ? undefined
+      : await storeResults(
+          root,
+          config,
+          suite,
+          provenOutcomes(reports, universes),
+        );
+  if (results?.problem !== undefined) {
+    out.io.writeError(
+      `bivium record: ${results.file}: ${results.problem}; writing it anew\n`,
+    );
+  }
+  for (const test of results?.missed ?? []) {
+    out.io.writeError(
+      `bivium record: ${test} failed on inputs it passed on before: skipping it would have missed this\n`,
+    );
+  }
   const totalMs = [...merged.timings.values()].reduce((a, b) => a + b, 0);
   const summary = {
     tests: tests.length,
@@ -482,9 +585,14 @@ export async function recordCommand(
         })),
         summary,
         unmatched,
+        ...(results && { results }),
       }),
     );
     return 0;
+  }
+  if (results !== undefined) {
+    const line = `${plural(results.stored, "result")} stored, ${results.left} left out in ${results.file}`;
+    console.log(out.io.stdout && !out.agent ? out.paint.dim(line) : line);
   }
   const what = `Recorded ${merged.recorded} of ${plural(tests.length, `${suite.name} test`)}`;
   const counts = `${merged.added} new, ${merged.dropped} dropped${SEPARATOR}${duration(totalMs)} in `;

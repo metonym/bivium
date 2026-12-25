@@ -13,6 +13,11 @@ export function nowMs(): number {
   return Date.now();
 }
 
+export function runtime(): string {
+  const { bun, node } = process.versions;
+  return bun === undefined ? `node ${node}` : `bun ${bun}`;
+}
+
 export function environment(): Env {
   // eslint-disable-next-line no-restricted-properties -- the one env reader
   return process.env;
