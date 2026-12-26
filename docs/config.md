@@ -38,7 +38,8 @@ A glob's wildcards are `**` (across directories), `*` (within one), `?`
 and `[...]`
 (one character from a set: a range `[a-d]`, a list `[abc]`, or a
 negation `[!a-d]`, which never matches `/`).
-An unterminated `[` matches itself.
+An unterminated `[`, a brace with no partner and a comma outside braces
+match themselves.
 
 ## Suites
 

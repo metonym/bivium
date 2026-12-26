@@ -1,4 +1,4 @@
-const GLOB_LITERAL = /[.+^$()|[\]\\]/g;
+const GLOB_LITERAL = /[.+^${}()|[\]\\]/g;
 const REGEX_SPECIAL = /[.*+?^${}()|[\]\\]/g;
 const DIGIT = /[0-9]/;
 const CAPTURE_REFERENCE = /\$(\d+)/g;
@@ -7,6 +7,20 @@ interface Compiled {
   source: string;
   // How many wildcards (`*`, `**`, `?`, `{…}`) the glob has.
   wildcards: number;
+}
+
+// Paired first, since a brace with no partner matches itself.
+function bracePairs(glob: string): Set<number> {
+  const open: number[] = [];
+  const pairs = new Set<number>();
+  for (let i = 0; i < glob.length; i++) {
+    const char = glob[i];
+    if (char === "[") i = readClass(glob, i)?.end ?? i;
+    else if (char === "{") open.push(i);
+    const start = char === "}" ? open.pop() : undefined;
+    if (start !== undefined) pairs.add(start).add(i);
+  }
+  return pairs;
 }
 
 // With `capture`, each wildcard is a group, numbered by where it starts.
@@ -20,8 +34,10 @@ function compile(
     captures,
   }: { capture?: boolean; captures?: readonly (string | undefined)[] } = {},
 ): Compiled {
+  const pairs = bracePairs(glob);
   let source = "";
   let wildcards = 0;
+  let depth = 0;
   const group = (body: string) => {
     wildcards++;
     return capture ? `(${body})` : body;
@@ -40,11 +56,14 @@ function compile(
       i += slash ? 2 : 1;
     } else if (char === "*") source += group("[^/]*");
     else if (char === "?") source += group("[^/]");
-    else if (char === "{") {
+    else if (char === "{" && pairs.has(i)) {
       wildcards++;
+      depth++;
       source += capture ? "(" : "(?:";
-    } else if (char === "}") source += ")";
-    else if (char === ",") source += "|";
+    } else if (char === "}" && pairs.has(i)) {
+      depth--;
+      source += ")";
+    } else if (char === "," && depth > 0) source += "|";
     else if (char === "[") {
       const klass = readClass(glob, i);
       if (klass === undefined) source += "\\[";
@@ -97,7 +116,8 @@ function readClass(
 }
 
 // Only `**`, `*`, `?`, `{a,b}` and `[...]` are wildcards; any other
-// character matches itself, an unterminated `[` included.
+// character matches itself, a comma outside braces, a brace with no
+// partner and an unterminated `[` included.
 export function globToRegExp(glob: string): RegExp {
   return new RegExp(compile(glob).source);
 }
