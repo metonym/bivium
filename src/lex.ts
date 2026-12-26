@@ -423,7 +423,7 @@ byLength(EXPRESSION_KEYWORDS, [
 // Their `(…)` is followed by a statement, so `/` after it is a regex.
 byLength(PAREN_KEYWORDS, ["if", "for", "with", "while"]);
 // Their `{` opens a block, not an object literal.
-byLength(BLOCK_KEYWORDS, ["do", "try", "else", "finally"]);
+byLength(BLOCK_KEYWORDS, ["do", "try", "else", "catch", "finally"]);
 
 function isKeyword(
   table: (readonly string[] | undefined)[],
