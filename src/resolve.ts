@@ -36,7 +36,10 @@ export function toPackageJson(value: unknown): PackageJson {
   if (!isRecord(value)) return {};
   const json: PackageJson = {};
   if (typeof value.name === "string") json.name = value.name;
-  if (value.exports !== undefined) json.exports = value.exports;
+  // compat: Node reads a null `exports` as none.
+  if (value.exports !== undefined && value.exports !== null) {
+    json.exports = value.exports;
+  }
   if (isRecord(value.imports)) json.imports = value.imports;
   if (typeof value.main === "string") json.main = value.main;
   const { sideEffects } = value;
@@ -99,6 +102,7 @@ const INVALID_IMPORT_TARGET = /^[./#]/;
 // relative reference, so it arrives with a `./`.
 const SVELTEKIT_ASSETS = "./%sveltekit.assets%/";
 const INDEX = "/index";
+const TRAILING_SLASH = /(.)\/+$/;
 const SVELTE_CONFIGS = ["js", "mjs", "cjs", "ts", "mts"].map(
   (ext) => `svelte.config.${ext}`,
 );
@@ -185,7 +189,7 @@ function mapTargets(
 }
 
 // `subpath` must be `.` or `./x`, as `exports` keys spell it.
-export function exportTargets(
+function exportTargets(
   exports: unknown,
   subpath: string,
 ): string[] | undefined {
@@ -264,7 +268,8 @@ export function createResolver({
     else {
       const created: [number, string][] = [[i, file]];
       suffixed.set(base, created);
-      if (base.endsWith(INDEX)) {
+      if (base === "index") indexes.set(".", created);
+      else if (base.endsWith(INDEX)) {
         indexes.set(base.slice(0, -INDEX.length), created);
       }
     }
@@ -310,6 +315,17 @@ export function createResolver({
   const exact = (path: string): string[] =>
     generated(path) || exists(path) ? [path] : tsSources(path);
 
+  // Apart from `probe`, because a `main` of `.` would send it round forever.
+  const entry = (dir: string, main: string): string[] => {
+    const base = posix.join(dir, main).replace(TRAILING_SLASH, "$1");
+    if (generated(base)) return [base];
+    const found = exists(base) ? [base] : [];
+    for (const [, file] of suffixed.get(base) ?? []) found.push(file);
+    if (found.length === 0) found.push(...tsSources(base));
+    for (const [, file] of indexes.get(base) ?? []) found.push(file);
+    return found;
+  };
+
   // Every file `base` can mean: itself, with an extension, or an index.
   // `guess` is a lookup the user didn't map (a bare name under `baseUrl`),
   // which a generated file git doesn't list can't answer.
@@ -319,7 +335,13 @@ export function createResolver({
     if (exists(base)) found.push(base);
     for (const [, file] of suffixed.get(base) ?? []) found.push(file);
     if (found.length === 0) found.push(...tsSources(base));
-    for (const [, file] of indexes.get(base) ?? []) found.push(file);
+    // Node loads a directory's `main`, and its index only when there's none;
+    // both are kept, as a `main` that's a build's output isn't listed.
+    const main = packages.get(base)?.main;
+    if (main !== undefined) found.push(...entry(base, main));
+    for (const [, file] of indexes.get(base) ?? []) {
+      if (!found.includes(file)) found.push(file);
+    }
     if (found.length === 0 && !guess && config.generated.length > 0) {
       // A generated file git doesn't list (a build's output directory, an
       // ignored `.velite/`) is a file `edges` names with an extension or as
@@ -381,7 +403,8 @@ export function createResolver({
       ];
     }
     if (subpath === ".") {
-      return probe(inPackage(dir, posix.normalize(json.main ?? "index")));
+      const main = posix.normalize(json.main ?? "index");
+      return probe(inPackage(dir, main).replace(TRAILING_SLASH, "$1"));
     }
     return probe(inPackage(dir, subpath.slice(2)));
   };
@@ -434,7 +457,9 @@ export function createResolver({
     }
     // "./" and "../" name a directory with a trailing slash, which join
     // keeps, so its index would be looked up as "dir//index".
-    const found = probe(posix.join(fromDir, bare).replace(/(.)\/+$/, "$1"));
+    const found = probe(
+      posix.join(fromDir, bare).replace(TRAILING_SLASH, "$1"),
+    );
     return found.length > 0 ? { files: found } : undefined;
   };
 
@@ -457,16 +482,20 @@ export function createResolver({
     }
     if (bare.startsWith("#")) return resolveImport(scope, bare);
     const name = packageName(bare);
+    // TypeScript and bundlers look under `baseUrl` before a package, and
+    // Node knows only the package, so a name both have keeps both.
+    const under =
+      ts?.baseUrl === undefined
+        ? []
+        : probe(posix.join(ts.baseUrl, bare), true);
     const dir = local.get(name);
     if (dir !== undefined) {
       const subpath = `.${bare.slice(name.length)}`;
-      const found = resolveLocal(dir, packages.get(dir) ?? {}, subpath);
+      const own = resolveLocal(dir, packages.get(dir) ?? {}, subpath);
+      const found = [...new Set([...under, ...own])];
       return found.length > 0 ? { files: found } : undefined;
     }
-    if (ts?.baseUrl !== undefined) {
-      const found = probe(posix.join(ts.baseUrl, bare), true);
-      if (found.length > 0) return { files: found };
-    }
+    if (under.length > 0) return { files: under };
     const node = builtin(bare);
     if (node) return { pkg: node };
     if (scope.declared.has(name) || config.external.has(name)) {
