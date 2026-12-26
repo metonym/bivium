@@ -326,17 +326,13 @@ export async function shardPlan(
     const durations = durationsOf(tests, recorded, recordedCases);
     if (durations.cold) sharding.cold.add(suite.name);
     // A sweep file's selected cases split like files: the subset the
-    // plan chose, else every case it has, recorded or not, else every
-    // recorded case when the plan has no universe for it.
+    // plan chose, else every case it has, recorded or not. A file with
+    // no universe isn't a sweep, whatever the timings still list for it.
     const subset = plan.cases[suite.name] ?? {};
     const universes = plan.caseUniverses[suite.name] ?? {};
     const casesByFile = new Map<string, string[]>();
     for (const file of files) {
-      const recordedForFile = recordedCases.get(file);
-      const chosen =
-        subset[file] ??
-        universes[file] ??
-        (recordedForFile ? [...recordedForFile.keys()] : undefined);
+      const chosen = subset[file] ?? universes[file];
       if (chosen !== undefined && chosen.length > 0)
         casesByFile.set(file, chosen);
     }
