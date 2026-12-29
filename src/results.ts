@@ -3,9 +3,9 @@
 // passed on the same inputs. In shadow mode it only counts them: every
 // selected test still runs, and `record` names a stored pass that failed.
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { arch, platform } from "node:os";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 
 import { mapLimit } from "./bounded.ts";
 import type { Computed } from "./compute.ts";
@@ -15,6 +15,7 @@ import { runtime } from "./env.ts";
 import { isRepoPath, READS_IN_FLIGHT } from "./git.ts";
 import type { FileDeps } from "./graph.ts";
 import { isPackageFile } from "./lockfile.ts";
+import { sweepUniverse } from "./plan.ts";
 import { byCodeUnit } from "./sorted.ts";
 import type { SuiteResults } from "./types.ts";
 
@@ -75,7 +76,9 @@ function createWalk(computed: Computed, suite: ResolvedSuite) {
     lists: matches(deps.lists ?? []),
     unknown: deps.unknown.length > 0,
   });
-  return (from: readonly string[]): Reached => {
+  // The walk enters none of `walls`, as a plan's does when it asks what a
+  // sweep reaches other than through its cases.
+  return (from: readonly string[], walls?: ReadonlySet<string>): Reached => {
     const reached: Reached = {
       nodes: new Set(from),
       reads: new Set(),
@@ -92,7 +95,9 @@ function createWalk(computed: Computed, suite: ResolvedSuite) {
           : { to: [], reads: [], lists: [], unknown: false };
         steps.set(node, step);
       }
-      for (const next of step.to) reached.nodes.add(next);
+      for (const next of step.to) {
+        if (!walls?.has(next)) reached.nodes.add(next);
+      }
       for (const file of step.reads) reached.reads.add(file);
       for (const file of step.lists) reached.lists.add(file);
       reached.unknown ||= step.unknown;
@@ -145,6 +150,10 @@ export interface InputKeys {
   // Whether an untracked file is one of the shared inputs. No key holds
   // it, since a CI job that records has untracked reports of its own.
   untracked: boolean;
+  // With `local`, each sweep test → its cases → each one's key, in place of
+  // one in `keys`: a key holds what the sweep reaches other than through
+  // its cases, and what that case reaches.
+  cases: Map<string, Map<string, string>>;
 }
 
 export async function inputKeys(
@@ -152,22 +161,42 @@ export async function inputKeys(
   suite: ResolvedSuite,
   computed: Computed,
   tests: readonly string[],
+  // For `run`'s own store: a sweep's keys are per case, and an untracked
+  // shared input is keyed as a tracked one is.
+  { local = false }: { local?: boolean } = {},
 ): Promise<InputKeys> {
   const walk = createWalk(computed, suite);
   const wanted = new Set(tests);
   const walks = new Map<string, Reached>();
+  const sweeps = new Map<string, string[]>();
+  const caseWalks = new Map<string, Reached>();
   const reached = new Set<string>();
+  const nodes = local ? [...computed.graph.keys()] : [];
   // Every test's walk, since a file only an unselected test reaches isn't
   // a shared input.
   for (const test of computed.plan.tests[suite.name] ?? []) {
     const from = walk([test]);
     for (const node of from.nodes) reached.add(node);
     for (const file of from.reads) reached.add(file);
-    if (wanted.has(test) && !from.unknown) walks.set(test, from);
+    if (!wanted.has(test)) continue;
+    const universe = local
+      ? sweepUniverse(computed.graph, nodes, test)
+      : undefined;
+    if (universe === undefined) {
+      if (!from.unknown) walks.set(test, from);
+      continue;
+    }
+    const base = walk([test], new Set(universe));
+    if (base.unknown) continue;
+    walks.set(test, base);
+    sweeps.set(test, universe);
+    for (const node of universe) {
+      if (!caseWalks.has(node)) caseWalks.set(node, walk([node]));
+    }
   }
   const shared = sharedInputs(config, suite, computed, walk, reached);
   const paths = new Set(shared);
-  for (const { nodes, reads } of walks.values()) {
+  for (const { nodes, reads } of [...walks.values(), ...caseWalks.values()]) {
     for (const node of nodes) paths.add(node);
     for (const file of reads) paths.add(file);
   }
@@ -188,24 +217,56 @@ export async function inputKeys(
     `${KEY_VERSION} ${runtime()} ${platform()} ${arch()}`,
     `${suite.name}\0${suite.run ?? ""}\0${suite.runAll ?? ""}`,
     ...[...shared]
-      .filter((path) => !isUntracked(path))
+      .filter((path) => local || !isUntracked(path))
       .sort(byCodeUnit)
       .map(line("shared")),
   ]);
+  const keyOf = (name: string, { nodes, reads, lists }: Reached) =>
+    hash([
+      environment,
+      name,
+      ...[...nodes].sort(byCodeUnit).map(line("file")),
+      ...[...reads].sort(byCodeUnit).map(line("read")),
+      ...[...lists].sort(byCodeUnit).map((path) => `list ${path}`),
+    ]);
   const keys = new Map<string, string>();
-  for (const [test, { nodes, reads, lists }] of walks) {
-    keys.set(
-      test,
-      hash([
-        environment,
-        test,
-        ...[...nodes].sort(byCodeUnit).map(line("file")),
-        ...[...reads].sort(byCodeUnit).map(line("read")),
-        ...[...lists].sort(byCodeUnit).map((path) => `list ${path}`),
-      ]),
-    );
+  const cases = new Map<string, Map<string, string>>();
+  const caseKeys = new Map<string, string>();
+  for (const [node, from] of caseWalks) {
+    if (!from.unknown) caseKeys.set(node, keyOf(node, from));
   }
-  return { keys, untracked: [...shared].some(isUntracked) };
+  for (const [test, from] of walks) {
+    const key = keyOf(test, from);
+    const universe = sweeps.get(test);
+    if (universe === undefined) {
+      keys.set(test, key);
+      continue;
+    }
+    const byCase = new Map<string, string>();
+    for (const node of universe) {
+      const caseKey = caseKeys.get(node);
+      if (caseKey !== undefined) byCase.set(node, hash([key, caseKey]));
+    }
+    cases.set(test, byCase);
+  }
+  return { keys, cases, untracked: [...shared].some(isUntracked) };
+}
+
+// Written beside the file and renamed over it, so a reader never sees half
+// of one, and a failed write leaves the old one whole.
+export async function writeAtomically(
+  path: string,
+  text: string,
+): Promise<void> {
+  await mkdir(dirname(path), { recursive: true });
+  const temporary = `${path}.${process.pid}.tmp`;
+  try {
+    await writeFile(temporary, text);
+    await rename(temporary, path);
+  } catch (error) {
+    await rm(temporary, { force: true });
+    throw error;
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -236,11 +297,11 @@ function parseStore(text: string): Store | undefined {
 // problem to warn of, since a store that skips nothing is always right.
 export async function loadStore(
   root: string,
-  suite: ResolvedSuite,
+  file: string,
 ): Promise<{ store: Store; problem?: string }> {
   let text: string;
   try {
-    text = await readFile(resolve(root, suite.resultsFile), "utf-8");
+    text = await readFile(resolve(root, file), "utf-8");
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "ENOENT") {
       return { store: new Map() };
@@ -293,7 +354,7 @@ export async function readResults(
   const found: Record<string, SuiteResults> = {};
   for (const suite of config.suites) {
     if (suite.results === undefined) continue;
-    const { store, problem } = await loadStore(root, suite);
+    const { store, problem } = await loadStore(root, suite.resultsFile);
     const selection = computed.plan.suites[suite.name];
     const selected =
       selection === undefined || selection.mode === "none"

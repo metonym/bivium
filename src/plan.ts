@@ -271,7 +271,7 @@ interface Cases {
 
 // Every case a sweep test has, because shards splitting its
 // cases must partition cases no run has recorded yet too.
-function sweepUniverse(
+export function sweepUniverse(
   graph: Graph,
   nodes: readonly string[],
   test: string,

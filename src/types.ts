@@ -91,9 +91,17 @@ export interface SuiteConfig {
    * `"shadow"` keeps a store of which tests passed on which inputs, in
    * `.bivium/results/<name>.json`: `bivium record` writes it, and
    * `bivium plan` says how many selected tests it has a pass of. Every
-   * selected test still runs. Default: no store.
+   * selected test still runs. `"local"` does that, and `bivium run`
+   * outside CI also stores its own passes, from `report`, in
+   * `.bivium/local/<name>.json`, and skips a test it has a pass of.
+   * Default: no store.
    */
-  results?: "shadow";
+  results?: "shadow" | "local";
+  /**
+   * The report `run`'s command writes, a repository path: JUnit XML or
+   * Playwright's JSON. `results: "local"` reads it.
+   */
+  report?: string;
 }
 
 /** How many shards: the fewest that keep each within `targetMs`. */

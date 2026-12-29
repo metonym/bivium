@@ -1,8 +1,7 @@
 // `bivium record`: a run's reports, merged into a suite's timings file,
 // the one `plan` splits shards by and `run` orders files by.
-import { readFileSync, realpathSync } from "node:fs";
-import { mkdir, rename, rm, writeFile } from "node:fs/promises";
-import { dirname, posix, resolve } from "node:path";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 
 import { type Args, json, type Out, usageError } from "./args.ts";
 import { findSuite } from "./commands.ts";
@@ -14,12 +13,15 @@ import { listFiles } from "./git.ts";
 import { globToRegExp } from "./glob.ts";
 import { duration } from "./human.ts";
 import {
+  createTestResolver,
   type Outcome,
   parseReport,
+  realOrSelf,
   type ReportDurations,
   type ToTest,
   worse,
 } from "./reports.ts";
+import { writeAtomically } from "./results.ts";
 import { extract, formatOf, SCANNED } from "./scan.ts";
 import { loadTimings } from "./shards.ts";
 import { byCodeUnit } from "./sorted.ts";
@@ -35,68 +37,6 @@ import {
 // Half, so a run 30% off its usual time moves the entry only 15%, while a
 // file that really got slower is 75% of the way there after two runs.
 const MEASURED_WEIGHT = 0.5;
-
-const WINDOWS_DRIVE = /^[A-Za-z]:\//;
-const PARENTS = /^(?:\.\.\/)+/;
-
-const toPosix = (path: string) => path.split("\\").join("/");
-
-// A report spells a path relative to where its runner ran, which the job
-// that merges reports can't know. So a path is a test as written (a runner
-// started at the repository root), or, absolute and under the root,
-// relative to it. Otherwise it's the test it's the tail of: the longest
-// tail of an absolute path from another checkout (another machine's
-// workspace), or the one test that ends with a relative path (a runner
-// started in a package's folder). A tail two tests end with places
-// neither. The report's own folder says nothing: CI downloads it anywhere.
-function createTestResolver(
-  roots: readonly string[],
-  tests: readonly string[],
-): ToTest {
-  const known = new Set(tests);
-  const rootPrefixes = [...new Set(roots.map(toPosix))].map(
-    (root) => `${root.replace(/\/+$/, "")}/`,
-  );
-  let byTail: Map<string, string | null> | undefined;
-  const tailIndex = () => {
-    if (byTail !== undefined) return byTail;
-    const index = new Map<string, string | null>();
-    for (const test of tests) {
-      let at = 0;
-      for (;;) {
-        const tail = test.slice(at);
-        index.set(tail, index.has(tail) ? null : test);
-        const slash = test.indexOf("/", at);
-        if (slash === -1) break;
-        at = slash + 1;
-      }
-    }
-    byTail = index;
-    return index;
-  };
-  return (spelled) => {
-    const path = toPosix(spelled);
-    if (path.startsWith("/") || WINDOWS_DRIVE.test(path)) {
-      const root = rootPrefixes.find((prefix) => path.startsWith(prefix));
-      if (root !== undefined) {
-        const inside = posix.normalize(path.slice(root.length));
-        return known.has(inside) ? inside : undefined;
-      }
-      for (
-        let at = path.indexOf("/");
-        at !== -1;
-        at = path.indexOf("/", at + 1)
-      ) {
-        const tail = path.slice(at + 1);
-        if (known.has(tail)) return tail;
-      }
-      return undefined;
-    }
-    const normal = posix.normalize(path);
-    if (known.has(normal)) return normal;
-    return tailIndex().get(normal.replace(PARENTS, "")) ?? undefined;
-  };
-}
 
 interface Merged {
   timings: Map<string, number>;
@@ -366,20 +306,6 @@ function timingsText(
   return `${JSON.stringify(body, null, 2)}\n`;
 }
 
-// Written beside the file and renamed over it, so a reader never sees half
-// of one, and a failed write leaves the old one whole.
-async function writeAtomically(path: string, text: string) {
-  await mkdir(dirname(path), { recursive: true });
-  const temporary = `${path}.${process.pid}.tmp`;
-  try {
-    await writeFile(temporary, text);
-    await rename(temporary, path);
-  } catch (error) {
-    await rm(temporary, { force: true });
-    throw error;
-  }
-}
-
 // Which tests this run proves pass whole. A sweep does only when the
 // reports have every case passing, since a run of some of its cases reads
 // the same as a run of all of them.
@@ -430,7 +356,7 @@ async function storeResults(
     await import("./results.ts");
   const [computed, { store, problem }] = await Promise.all([
     computePlan(root, "HEAD", config, { narrowers: false }),
-    loadStore(root, suite),
+    loadStore(root, suite.resultsFile),
   ]);
   const ran = [...outcomes.keys()];
   const { keys } = await inputKeys(config, suite, computed, ran);
@@ -459,16 +385,6 @@ async function storeResults(
 const SHOWN_UNMATCHED = 3;
 // The fewest columns a cut path keeps, so its file name still shows.
 const MIN_PATH = 16;
-
-// The root as the file system names it, since a report's absolute paths
-// come from a runner that resolved links: macOS's /tmp and /var are.
-function realOrSelf(path: string): string {
-  try {
-    return realpathSync(path);
-  } catch {
-    return path;
-  }
-}
 
 export async function recordCommand(
   { flags, positional }: Args,

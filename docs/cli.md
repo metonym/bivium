@@ -171,11 +171,13 @@ line: `  shard 1: 75 files, 30.8 s`.
 `run` runs a suite's `run` command on the tests `plan` selects for it.
 
 ```sh
-bivium run [base] [--suite <name>]
+bivium run [base] [--suite <name>] [--no-skip]
 ```
 
 - `--suite <name>` picks the suite.
   Default: the first one in the config.
+- `--no-skip` also runs the tests that already passed on the
+  same inputs.
 
 The selected files go where the command says `{files}`, or at its end,
 longest first by the suite's [`timings`](config.md#shards-and-timings),
@@ -196,6 +198,16 @@ one repository path per line, and names it in the command's
 The list holds every case each selected test needs,
 so a test runs the cases it finds there.
 Without `BIVIUM_CASES`, every case runs, as in a full run.
+
+In a suite with [`results: "local"`](config.md#skip-locally),
+`run` stores which tests passed, and outside CI leaves out a selected
+test that already passed on the same inputs:
+
+```text
+unit: skipped 41 of 60 files that passed on the same inputs; --no-skip runs them
+```
+
+When it leaves out every one, it skips the command and exits 0.
 
 On a terminal, it opens as `plan` does, names the suites it didn't run,
 echoes the command, then closes with the result:

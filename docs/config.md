@@ -62,7 +62,8 @@ a set of test files and the command that runs them.
 | `output` | The step output `plan --github` writes | `<name>-tests` |
 | `timings` | The file of each test's recorded duration | `.bivium/timings/<name>.json` |
 | `shards` | How many CI jobs to split the selection into | none |
-| `results` | `"shadow"`: keep a store of which tests passed on which inputs | no store |
+| `results` | `"shadow"` or `"local"`: keep a store of which tests passed on which inputs | no store |
+| `report` | The JUnit XML or Playwright JSON report `run`'s command writes, for `results: "local"` | none |
 
 ### `run`
 
@@ -295,7 +296,7 @@ A test's inputs are its key, a hash of:
 - every file whose change runs the whole suite:
   `wiring` and what it imports, `self`, files outside `roots`,
   and files under `root` that no test reaches;
-- the suite's `run` command, the runtime's version,
+- the suite's `run` command, the version of the runtime bivium runs on,
   and the platform and architecture.
 
 A pass is stored only for a test file that ran whole and clean:
@@ -304,7 +305,37 @@ nor a sweep that ran some of its cases.
 A test that reaches a file whose dependencies bivium can't read has no
 key, so it's never stored.
 A key can't hold what the graph can't see, such as the network,
-the clock or an environment variable.
+the clock, an environment variable, a file git ignores,
+or a `node_modules` that differs from the lockfile.
+
+### Skip locally
+
+`results: "local"` does all that, and [`bivium run`](cli.md#run) skips a
+test that already passed on the same inputs:
+
+```ts
+unit: {
+  tests: "tests/**/*.test.ts",
+  run: "bun test --reporter=junit --reporter-outfile=node_modules/.cache/unit.xml {files}",
+  results: "local",
+  report: "node_modules/.cache/unit.xml",
+},
+```
+
+`run` stores its own passes, from the `report` its command writes,
+in `.bivium/local/<name>.json`, so it needs no `record`.
+Add `.bivium/` to `.gitignore`.
+
+- A test that failed, or was retried, runs again.
+- A test whose inputs changed while it ran isn't stored.
+- A sweep is stored by its [cases](#cases),
+  so a case that passed is left out of the next list.
+- An untracked file that could affect every test is part of their keys.
+
+Where `CI` is set, `run` skips and stores nothing,
+and `plan` never leaves a test out, so a wrong skip costs a red pull
+request and can't be merged.
+`bivium run --no-skip` runs every selected test.
 
 A stored pass goes after 90 days, or when the test fails on the same
 inputs; the store keeps the newest 10,000.

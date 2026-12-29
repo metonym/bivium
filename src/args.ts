@@ -27,7 +27,7 @@ const COMMON = ["--config", "--cwd", "--no-cache", "--color", "--no-color"];
 
 export const FLAGS: Record<string, readonly string[]> = {
   plan: [...COMMON, "--json", "--github", "--list"],
-  run: [...COMMON, "--suite"],
+  run: [...COMMON, "--suite", "--no-skip"],
   record: [...COMMON, "--json"],
   why: [...COMMON, "--base", "--json", "--format", "--all"],
   check: [...COMMON, "--base", "--max-unknown", "--json", "--all"],

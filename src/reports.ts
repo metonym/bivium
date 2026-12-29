@@ -2,6 +2,7 @@
 // XML, as bun test, Vitest and jest-junit write it, and Playwright's JSON
 // reporter. The format is told by the content, since a CI artifact's name
 // says nothing.
+import { realpathSync } from "node:fs";
 import { posix } from "node:path";
 
 type ReportFormat = "junit" | "playwright";
@@ -43,6 +44,78 @@ export interface ReportDurations {
 // A path as a report spells it is relative to where its runner ran, so
 // only the caller can map it onto a test's repository path.
 export type ToTest = (path: string) => string | undefined;
+
+const WINDOWS_DRIVE = /^[A-Za-z]:\//;
+const PARENTS = /^(?:\.\.\/)+/;
+
+const toPosix = (path: string) => path.split("\\").join("/");
+
+// A report spells a path relative to where its runner ran, which the job
+// that merges reports can't know. So a path is a test as written (a runner
+// started at the repository root), or, absolute and under the root,
+// relative to it. Otherwise it's the test it's the tail of: the longest
+// tail of an absolute path from another checkout (another machine's
+// workspace), or the one test that ends with a relative path (a runner
+// started in a package's folder). A tail two tests end with places
+// neither. The report's own folder says nothing: CI downloads it anywhere.
+export function createTestResolver(
+  roots: readonly string[],
+  tests: readonly string[],
+): ToTest {
+  const known = new Set(tests);
+  const rootPrefixes = [...new Set(roots.map(toPosix))].map(
+    (root) => `${root.replace(/\/+$/, "")}/`,
+  );
+  let byTail: Map<string, string | null> | undefined;
+  const tailIndex = () => {
+    if (byTail !== undefined) return byTail;
+    const index = new Map<string, string | null>();
+    for (const test of tests) {
+      let at = 0;
+      for (;;) {
+        const tail = test.slice(at);
+        index.set(tail, index.has(tail) ? null : test);
+        const slash = test.indexOf("/", at);
+        if (slash === -1) break;
+        at = slash + 1;
+      }
+    }
+    byTail = index;
+    return index;
+  };
+  return (spelled) => {
+    const path = toPosix(spelled);
+    if (path.startsWith("/") || WINDOWS_DRIVE.test(path)) {
+      const root = rootPrefixes.find((prefix) => path.startsWith(prefix));
+      if (root !== undefined) {
+        const inside = posix.normalize(path.slice(root.length));
+        return known.has(inside) ? inside : undefined;
+      }
+      for (
+        let at = path.indexOf("/");
+        at !== -1;
+        at = path.indexOf("/", at + 1)
+      ) {
+        const tail = path.slice(at + 1);
+        if (known.has(tail)) return tail;
+      }
+      return undefined;
+    }
+    const normal = posix.normalize(path);
+    if (known.has(normal)) return normal;
+    return tailIndex().get(normal.replace(PARENTS, "")) ?? undefined;
+  };
+}
+
+// The root as the file system names it, since a report's absolute paths
+// come from a runner that resolved links: macOS's /tmp and /var are.
+export function realOrSelf(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+}
 
 interface XmlElement {
   name: string;

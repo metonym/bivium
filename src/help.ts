@@ -55,6 +55,7 @@ ${row(p, "--list", "the files, as when piped, on a terminal too")}
 ${row(p, "--github", "also write each suite's selection to $GITHUB_OUTPUT")}
 ${p.bold("  run")}
 ${row(p, "--suite <name>", "the suite to run", "the first")}
+${row(p, "--no-skip", "also run the tests that passed on the same inputs")}
 ${p.bold("  why")}
 ${row(p, "--base <ref>", "the base ref", "as for plan")}
 ${row(p, "--format <f>", "tree, chain, source or json", "tree")}

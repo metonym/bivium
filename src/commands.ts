@@ -24,9 +24,10 @@ import {
 import { type Args, json, type Out, usageError } from "./args.ts";
 import { type Computed, computePlan, prepare, resultsOf } from "./compute.ts";
 import type { ResolvedConfig, ResolvedSuite } from "./config.ts";
-import { environment, githubOutputPath, nowMs } from "./env.ts";
+import { environment, githubOutputPath, inCI, nowMs } from "./env.ts";
 import { BiviumError, didYouMean } from "./errors.ts";
 import { duration } from "./human.ts";
+import type { LocalRun } from "./local.ts";
 import { formatSelection } from "./plan.ts";
 import {
   durationsOf,
@@ -58,6 +59,8 @@ import type { FullRunCause, Selection, Shard, SuiteResults } from "./types.ts";
 
 const WHITESPACE = /\s+/;
 const CASES_VARIABLE = "BIVIUM_CASES";
+
+type Env = Readonly<Record<string, string | undefined>>;
 
 // The files go where `{files}` is, else at the end. The command splits on
 // whitespace only: quotes don't group words.
@@ -774,28 +777,62 @@ export async function runCommand(
     }
     return 0;
   }
+  const selected =
+    selection.mode === "some"
+      ? selection.files
+      : (computed.plan.tests[suite.name] ?? []);
+  const local =
+    suite.results === "local" && !inCI(out.io.env)
+      ? await import("./local.ts").then(({ localRun }) =>
+          localRun(
+            root,
+            config,
+            suite,
+            computed,
+            selected,
+            !flags.has("--no-skip"),
+          ),
+        )
+      : undefined;
+  if (local?.problem !== undefined) {
+    out.io.writeError(`bivium run: ${local.problem}\n`);
+  }
+  if (local !== undefined) {
+    for (const line of skipNotes(suite.name, local, selected.length)) {
+      console.log(human ? out.paint.dim(line) : line);
+    }
+    if (local.files.length === 0) {
+      if (human) {
+        console.log(closingLine(out.paint, `Nothing to run for ${suite.name}`));
+      }
+      return 0;
+    }
+  }
   // Longest first, so a runner that starts files in the order it's given
   // starts the slowest while the rest fill in around it.
+  const listed = selection.mode === "some" || (local?.skipped ?? 0) > 0;
   let files: string[] = [];
-  if (selection.mode === "some") {
+  if (listed) {
     const { recorded, problem } = await loadTimings(root, suite);
     if (problem !== undefined) {
       out.io.writeError(timingsWarning("run", suite, problem));
     }
     const tests = computed.plan.tests[suite.name] ?? [];
-    files = longestFirst(selection.files, durationsOf(tests, recorded));
+    files = longestFirst(
+      local?.files ?? selected,
+      durationsOf(tests, recorded),
+    );
   }
   // A full run names the suite's root, since a bare `bun test` or
   // `vitest run` runs every suite's tests, not this one's.
-  const [program, ...args] =
-    selection.mode === "some"
-      ? commandFor(suite.run ?? "", files)
-      : suite.runAll !== undefined
-        ? commandFor(suite.runAll, [])
-        : commandFor(
-            suite.run ?? "",
-            suite.roots.filter((root) => root !== "."),
-          );
+  const [program, ...args] = listed
+    ? commandFor(suite.run ?? "", files)
+    : suite.runAll !== undefined
+      ? commandFor(suite.runAll, [])
+      : commandFor(
+          suite.run ?? "",
+          suite.roots.filter((root) => root !== "."),
+        );
   // A run of only whitespace names no program.
   if (program === undefined) {
     throw usageError(
@@ -804,26 +841,65 @@ export async function runCommand(
     );
   }
   if (human) {
-    const files = selection.mode === "some" ? selection.files.length : 0;
     const bare = commandFor(suite.run ?? "", []);
     console.log(
-      `${out.paint.dim(shownCommand([program, ...args], bare, files))}\n`,
+      `${out.paint.dim(shownCommand([program, ...args], bare, files.length))}\n`,
     );
   }
-  const cases = computed.plan.caseLists.get(suite.name);
-  if (cases === undefined) {
-    return await runSuite(program, args, root, suite.name, out, human);
-  }
+  const run = async (env?: Env) => {
+    const code = await runSuite(
+      program,
+      args,
+      root,
+      suite.name,
+      out,
+      human,
+      env,
+    );
+    if (local !== undefined) await storeRun(local, code, out);
+    return code;
+  };
+  const cases = local ? local.cases : computed.plan.caseLists.get(suite.name);
+  if (cases === undefined) return await run();
   // An absolute path, since a worker may start in another directory.
   const dir = mkdtempSync(join(tmpdir(), "bivium-cases-"));
   try {
     const file = join(dir, "cases.txt");
     writeFileSync(file, `${cases.join("\n")}\n`);
-    const env = { ...environment(), [CASES_VARIABLE]: file };
-    return await runSuite(program, args, root, suite.name, out, human, env);
+    return await run({ ...environment(), [CASES_VARIABLE]: file });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+function skipNotes(
+  name: string,
+  { skipped, skippedCases }: LocalRun,
+  selected: number,
+): string[] {
+  const notes = [...skippedCases].map(
+    ([test, cases]) =>
+      `${test}: skipped ${cases.skipped} of ${plural(cases.selected, "case")} that passed on the same inputs`,
+  );
+  if (skipped > 0) {
+    notes.push(
+      `${name}: skipped ${skipped} of ${plural(selected, "file")} that passed on the same inputs; --no-skip runs them`,
+    );
+  }
+  return notes;
+}
+
+// The run has ended with its own status, which a store that can't be
+// written doesn't change. A stopped run stores nothing.
+async function storeRun(local: LocalRun, code: number, out: Out) {
+  if (code === 130 || code === 143) return;
+  let problem: string | undefined;
+  try {
+    problem = await local.finish(code);
+  } catch (error) {
+    problem = `no pass is stored: ${error instanceof Error ? error.message : String(error)}`;
+  }
+  if (problem !== undefined) out.io.writeError(`bivium run: ${problem}\n`);
 }
 
 type Ended = {
@@ -851,7 +927,7 @@ async function runSuite(
   name: string,
   out: Out,
   human: boolean,
-  env?: Readonly<Record<string, string | undefined>>,
+  env?: Env,
 ): Promise<number> {
   const { EXIT_INTERRUPTED, exitCodeOf, handleInterrupt } =
     await import("./live.ts");
