@@ -410,13 +410,25 @@ function gapOf(line: string): number {
 // reads as a label and its value, so a wrap continues under the value.
 const LABEL = /^ *(?:(?:[-*•]|\d+[.)]) +)?[\w.-]+(?:, [\w.-]+)*: +(?=\S)/;
 
-// Where a wrapped line continues: under a table's second column, else
+// The start of the last column in the left half of `width`, because past
+// that a wrapped line has too little room.
+function lastColumnOf(plain: string, width: number): number {
+  let column = 0;
+  for (const gap of plain.matchAll(/(?<=\S) {2,}(?=\S)/g)) {
+    const at = textWidth(plain.slice(0, gap.index)) + gap[0].length;
+    if (at > width / 2) break;
+    column = at;
+  }
+  return column;
+}
+
+// Where a wrapped line continues: under a table's last column, else
 // under a label's value, else at the line's indent.
-function hangOf(line: string): number {
+function hangOf(line: string, width: number): number {
   const plain = line.replace(ESCAPE, "");
   const lead = /^ */.exec(plain)?.[0].length ?? 0;
-  const gap = gapOf(line);
-  if (gap !== lead) return gap;
+  const column = lastColumnOf(plain, width) || gapOf(line);
+  if (column !== lead) return column;
   const label = LABEL.exec(plain);
   return label ? textWidth(label[0]) : lead;
 }
@@ -524,7 +536,7 @@ export function fitWidth(text: string, width: number): string {
     .split("\n")
     .flatMap((line) => {
       if (textWidth(line) <= width) return [line];
-      let hang = hangOf(line);
+      let hang = hangOf(line, width);
       if (hang > width / 2)
         hang = /^ */.exec(line.replace(ESCAPE, ""))?.[0].length ?? 0;
       const [head, rest] = splitAt(line, hang);
