@@ -57,7 +57,10 @@ function declaredIgnored(root: string, graph: Graph): Promise<string[]> {
   for (const { patterns, reads, lists = [] } of graph.values()) {
     for (const glob of [...patterns, ...reads, ...lists]) {
       const prefix = literalPrefix(glob);
-      if (prefix !== "") prefixes.add(prefix);
+      // Git refuses the whole list for one path outside the repository
+      if (prefix !== "" && !/^(?:\/|\.\.(?:\/|$))/.test(prefix)) {
+        prefixes.add(prefix);
+      }
     }
   }
   return listIgnored(root, [...prefixes]);
