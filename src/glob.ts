@@ -122,6 +122,18 @@ export function globToRegExp(glob: string): RegExp {
   return new RegExp(compile(glob).source);
 }
 
+// invariant: `compile` escapes every literal, so what comes before the
+// first bare special character is the whole path when nothing follows it,
+// and otherwise holds the directories every match is under.
+const LITERAL_START = /^\^((?:\\.|[^\\.*+?()[\]{}|^$])*)(\$$)?/;
+
+export function literalPrefix({ source }: RegExp): string {
+  const [, start = "", whole] = LITERAL_START.exec(source) ?? [];
+  // Every escape goes, since `RegExp.source` also spells a slash `\/`.
+  const text = start.replace(/\\(.)/g, "$1");
+  return whole === undefined ? text.slice(0, text.lastIndexOf("/") + 1) : text;
+}
+
 // A config key: each wildcard captures what it matched, so `$1`… in its
 // values can refer back to it. `**/` captures its trailing slash.
 export function captureGlob(glob: string): {

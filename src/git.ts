@@ -568,6 +568,26 @@ export async function listFiles(
   return sorted(files);
 }
 
+// The files git ignores under `prefixes`, each a path or a directory. Its
+// walk enters no other directory, so a `node_modules` costs nothing.
+export async function listIgnored(
+  cwd: string,
+  prefixes: readonly string[],
+): Promise<string[]> {
+  if (prefixes.length === 0) return [];
+  const listed = await gitOrThrow(
+    cwd,
+    "ls-files",
+    "-z",
+    "-o",
+    "-i",
+    "--exclude-standard",
+    "--",
+    ...prefixes.map((prefix) => `:(literal)${prefix}`),
+  );
+  return listed.split("\0").filter(Boolean);
+}
+
 async function show(cwd: string, object: string): Promise<string | undefined> {
   const result = await git(cwd, "show", object);
   return result.status === 0 ? result.stdout : undefined;

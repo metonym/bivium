@@ -331,6 +331,12 @@ Add `.bivium/` to `.gitignore`.
 - A sweep is stored by its [cases](#cases),
   so a case that passed is left out of the next list.
 - An untracked file that could affect every test is part of their keys.
+- A file git ignores, such as a build's output,
+  is part of a test's key when the test names
+  it: `// @reads dist/api.json`.
+  A glob that starts with a wildcard names none.
+  `check` calls one that matches only ignored files dead,
+  so list it in [`deadGlobs`](#what-check-allows).
 
 Where `CI` is set, `run` skips and stores nothing,
 and `plan` never leaves a test out, so a wrong skip costs a red pull

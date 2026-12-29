@@ -12,8 +12,9 @@ import type { Computed } from "./compute.ts";
 import type { ResolvedConfig, ResolvedSuite } from "./config.ts";
 import { inRoot } from "./config.ts";
 import { runtime } from "./env.ts";
-import { isRepoPath, READS_IN_FLIGHT } from "./git.ts";
-import type { FileDeps } from "./graph.ts";
+import { isRepoPath, listIgnored, READS_IN_FLIGHT } from "./git.ts";
+import { literalPrefix } from "./glob.ts";
+import type { FileDeps, Graph } from "./graph.ts";
 import { isPackageFile } from "./lockfile.ts";
 import { sweepUniverse } from "./plan.ts";
 import { byCodeUnit } from "./sorted.ts";
@@ -47,13 +48,32 @@ interface Reached {
   unknown: boolean;
 }
 
+// The files git ignores that a declared glob names, such as a build's
+// output. A plan can't see one change, but a key can hold it. A glob that
+// starts with a wildcard names none, since finding them reads every
+// ignored directory.
+function declaredIgnored(root: string, graph: Graph): Promise<string[]> {
+  const prefixes = new Set<string>();
+  for (const { patterns, reads, lists = [] } of graph.values()) {
+    for (const glob of [...patterns, ...reads, ...lists]) {
+      const prefix = literalPrefix(glob);
+      if (prefix !== "") prefixes.add(prefix);
+    }
+  }
+  return listIgnored(root, [...prefixes]);
+}
+
 // Every node a test depends on, by the edges the plan walks backward:
 // type-only ones only for a suite that observes types, none into a
 // non-input, a file read as text without what it imports, and a listed
 // file by its name alone.
-function createWalk(computed: Computed, suite: ResolvedSuite) {
+function createWalk(
+  computed: Computed,
+  suite: ResolvedSuite,
+  ignored: readonly string[],
+) {
   const { graph } = computed;
-  const files = [...graph.keys()].filter(
+  const files = [...new Set([...graph.keys(), ...ignored])].filter(
     (node) => !node.startsWith("pkg:") && !node.includes("#"),
   );
   const matched = new Map<string, string[]>();
@@ -150,8 +170,8 @@ export interface InputKeys {
   // Whether an untracked file is one of the shared inputs. No key holds
   // it, since a CI job that records has untracked reports of its own.
   untracked: boolean;
-  // With `local`, each sweep test → its cases → each one's key, in place of
-  // one in `keys`: a key holds what the sweep reaches other than through
+  // With `localRoot`, each sweep test → its cases → each one's key, in place
+  // of one in `keys`: a key holds what the sweep reaches other than through
   // its cases, and what that case reaches.
   cases: Map<string, Map<string, string>>;
 }
@@ -161,11 +181,14 @@ export async function inputKeys(
   suite: ResolvedSuite,
   computed: Computed,
   tests: readonly string[],
-  // For `run`'s own store: a sweep's keys are per case, and an untracked
-  // shared input is keyed as a tracked one is.
-  { local = false }: { local?: boolean } = {},
+  // The repository, for `run`'s own store: a sweep's keys are per case, an
+  // untracked shared input is keyed as a tracked one is, and so is an
+  // ignored file a glob names.
+  { localRoot }: { localRoot?: string } = {},
 ): Promise<InputKeys> {
-  const walk = createWalk(computed, suite);
+  const local = localRoot !== undefined;
+  const ignored = local ? await declaredIgnored(localRoot, computed.graph) : [];
+  const walk = createWalk(computed, suite, ignored);
   const wanted = new Set(tests);
   const walks = new Map<string, Reached>();
   const sweeps = new Map<string, string[]>();

@@ -77,7 +77,7 @@ export async function localRun(
   const reportFile = suite.report ?? "";
   const report = resolve(root, reportFile);
   const [before, { store, problem }, stamp] = await Promise.all([
-    inputKeys(config, suite, computed, selected, { local: true }),
+    inputKeys(config, suite, computed, selected, { localRoot: root }),
     loadStore(root, suite.localFile),
     stampOf(report),
   ]);
@@ -149,7 +149,7 @@ export async function localRun(
       suite,
       await computePlan(root, "HEAD", config, { narrowers: false }),
       files,
-      { local: true },
+      { localRoot: root },
     );
     const passed = new Map<string, string>();
     const failed: string[] = [];
