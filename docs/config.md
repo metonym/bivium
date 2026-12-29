@@ -334,7 +334,9 @@ Add `.bivium/` to `.gitignore`.
 - A file git ignores, such as a build's output,
   is part of a test's key when the test names
   it: `// @reads dist/api.json`.
-  A glob that starts with a wildcard names none.
+  A glob that starts with a wildcard names none,
+  and a file in `node_modules` counts only when the glob names that
+  folder: the lockfile stands for the rest.
   `check` calls one that matches only ignored files dead,
   so list it in [`deadGlobs`](#what-check-allows).
 

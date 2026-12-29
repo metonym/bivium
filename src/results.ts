@@ -48,11 +48,14 @@ interface Reached {
   unknown: boolean;
 }
 
+const INSTALLED = /(?:^|\/)node_modules\//;
+
 // The files git ignores that a declared glob names, such as a build's
 // output. A plan can't see one change, but a key can hold it. A glob that
 // starts with a wildcard names none, since finding them reads every
-// ignored directory.
-function declaredIgnored(root: string, graph: Graph): Promise<string[]> {
+// ignored directory. An installed package is the lockfile's to key, unless
+// a glob names its `node_modules`.
+async function declaredIgnored(root: string, graph: Graph): Promise<string[]> {
   const prefixes = new Set<string>();
   for (const { patterns, reads, lists = [] } of graph.values()) {
     for (const glob of [...patterns, ...reads, ...lists]) {
@@ -63,7 +66,12 @@ function declaredIgnored(root: string, graph: Graph): Promise<string[]> {
       }
     }
   }
-  return listIgnored(root, [...prefixes]);
+  const packages = [...prefixes].filter((prefix) => INSTALLED.test(prefix));
+  return (await listIgnored(root, [...prefixes])).filter(
+    (file) =>
+      !INSTALLED.test(file) ||
+      packages.some((prefix) => file.startsWith(prefix)),
+  );
 }
 
 // Every node a test depends on, by the edges the plan walks backward:
