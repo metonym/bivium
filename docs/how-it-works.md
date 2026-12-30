@@ -206,7 +206,10 @@ bivium reads these lockfiles at the repository root:
 
 When one changes, bivium diffs it against the merge base.
 It seeds the walk with the `pkg:` nodes of the packages whose entries
-changed, and of every package that depends on one.
+changed, and of every package that depends on one:
+on the copy that changed, when the lockfile holds several.
+A second `esrap` nested under one package is a change to that package
+alone, not to `svelte`, which still resolves the first.
 So a `svelte` bump selects what imports `svelte`,
 or a package built on it.
 A `package.json` whose only change is to its dependencies,

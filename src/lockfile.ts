@@ -2,6 +2,8 @@ import { posix } from "node:path";
 
 import { mapLimit } from "./bounded.ts";
 import type { ResolvedConfig } from "./config.ts";
+import type * as Copies from "./copies.ts";
+import type { CopyChanges, CopyTree } from "./copies.ts";
 import { READS_IN_FLIGHT } from "./git.ts";
 import { affectedBy, type Graph, reaches } from "./graph.ts";
 import { byCodeUnit, sorted } from "./sorted.ts";
@@ -41,6 +43,8 @@ interface Lockfile {
   // dependencies and the format's version change what's installed in ways
   // the entries don't show.
   rest: string;
+  // Built only for a lockfile that changed.
+  tree: () => CopyTree;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -109,17 +113,16 @@ function install(
   }
   installed.entries.push(JSON.stringify(entry));
   if (!installed.versions.includes(version)) installed.versions.push(version);
-  for (const field of [
-    "dependencies",
-    "optionalDependencies",
-    "peerDependencies",
-  ]) {
-    const deps = info?.[field];
-    if (isRecord(deps)) {
-      for (const dep of Object.keys(deps)) installed.dependencies.add(dep);
-    }
-  }
+  for (const dep of dependenciesOf(info)) installed.dependencies.add(dep);
   packages.set(name, installed);
+}
+
+function dependenciesOf(info: Record<string, unknown> | undefined): string[] {
+  return [
+    info?.dependencies,
+    info?.optionalDependencies,
+    info?.peerDependencies,
+  ].flatMap((deps) => (isRecord(deps) ? Object.keys(deps) : []));
 }
 
 // A `bun.lock` key is an install path, so `@scope/a/b` is `b` installed
@@ -128,6 +131,70 @@ function installedName(key: string): string {
   // A split has at least one part, so `name` is always there.
   const [name = key, scope] = key.split("/").reverse();
   return scope?.startsWith("@") ? `${scope}/${name}` : name;
+}
+
+function installedUnder(key: string): string[] {
+  const under: string[] = [];
+  let rest = key;
+  for (;;) {
+    const name = installedName(rest);
+    if (name === rest) return under;
+    rest = rest.slice(0, -name.length - 1);
+    under.push(rest);
+  }
+}
+
+// spec: a copy resolves a dependency as Node does, to the first of
+// `candidates`: installed under it, then under what it's installed under.
+function treeOf(
+  entries: Record<string, unknown>,
+  name: (key: string) => string | undefined,
+  info: (entry: unknown) => Record<string, unknown> | undefined,
+  candidates: (key: string, dependency: string) => Iterable<string>,
+  isOwn: (key: string) => boolean,
+): CopyTree {
+  const tree: CopyTree = { copies: new Map(), own: new Map() };
+  for (const [key, entry] of Object.entries(entries)) {
+    const installed = name(key);
+    if (installed === undefined) continue;
+    const dependencies = new Map<string, string>();
+    for (const dependency of dependenciesOf(info(entry))) {
+      for (const id of candidates(key, dependency)) {
+        if (!Object.hasOwn(entries, id)) continue;
+        dependencies.set(dependency, id);
+        break;
+      }
+    }
+    tree.copies.set(key, {
+      name: installed,
+      text: JSON.stringify(entry),
+      dependencies,
+    });
+    if (isOwn(key)) tree.own.set(key, { name: installed, id: key });
+  }
+  return tree;
+}
+
+function bunTree(packages: Record<string, unknown>): CopyTree {
+  const isWorkspace = (key: string) => {
+    const entry = packages[key];
+    return (
+      Array.isArray(entry) &&
+      typeof entry[0] === "string" &&
+      entry[0].includes("@workspace:")
+    );
+  };
+  return treeOf(
+    packages,
+    installedName,
+    (entry) => (Array.isArray(entry) ? entry.find(isRecord) : undefined),
+    (key, dependency) => [
+      `${key}/${dependency}`,
+      ...installedUnder(key).map((under) => `${under}/${dependency}`),
+      dependency,
+    ],
+    (key) => installedUnder(key).every(isWorkspace),
+  );
 }
 
 // spec: `bun.lock`'s `packages` maps an install path to
@@ -141,6 +208,7 @@ function parseBunLock(text: string): Lockfile | undefined {
     packages: new Map(),
     workspaces: new Map(),
     rest: restOf(value, ["packages", "workspaces"]),
+    tree: () => bunTree(packages),
   };
   for (const [key, entry] of Object.entries(packages)) {
     if (!Array.isArray(entry) || typeof entry[0] !== "string") return;
@@ -165,6 +233,20 @@ function parseBunLock(text: string): Lockfile | undefined {
 
 const NODE_MODULES = "node_modules/";
 
+function packageLockName(key: string): string | undefined {
+  const at = key.lastIndexOf(NODE_MODULES);
+  return at !== -1 && (at === 0 || key[at - 1] === "/")
+    ? key.slice(at + NODE_MODULES.length)
+    : undefined;
+}
+
+function* nodeModulesAbove(key: string, dependency: string) {
+  for (let dir = key; dir !== "."; dir = posix.dirname(dir)) {
+    yield `${dir}/${NODE_MODULES}${dependency}`;
+  }
+  yield `${NODE_MODULES}${dependency}`;
+}
+
 // spec: in `package-lock.json` v2 and v3, `packages` maps an install path
 // to its entry, and a workspace's directory (`""` for the root) to its
 // manifest. v1 has no `packages`, so it isn't read.
@@ -173,19 +255,27 @@ function parsePackageLock(text: string): Lockfile | undefined {
   if (!isRecord(value) || !isRecord(value.packages)) return undefined;
   const { lockfileVersion } = value;
   if (lockfileVersion !== 2 && lockfileVersion !== 3) return undefined;
+  const { packages } = value;
   const lockfile: Lockfile = {
     packages: new Map(),
     workspaces: new Map(),
     // v2's `dependencies` mirrors `packages` for npm 6; `name` and
     // `version` are the root's own.
     rest: restOf(value, ["packages", "dependencies", "name", "version"]),
+    tree: () =>
+      treeOf(
+        packages,
+        packageLockName,
+        (entry) => (isRecord(entry) ? entry : undefined),
+        nodeModulesAbove,
+        (key) => key.indexOf(NODE_MODULES) === key.lastIndexOf(NODE_MODULES),
+      ),
   };
-  for (const [key, entry] of Object.entries(value.packages)) {
+  for (const [key, entry] of Object.entries(packages)) {
     if (!isRecord(entry)) return undefined;
-    const at = key.lastIndexOf(NODE_MODULES);
-    if (at !== -1 && (at === 0 || key[at - 1] === "/")) {
+    const name = packageLockName(key);
+    if (name !== undefined) {
       const version = typeof entry.version === "string" ? entry.version : "";
-      const name = key.slice(at + NODE_MODULES.length);
       install(lockfile.packages, name, entry, version, entry);
       continue;
     }
@@ -209,6 +299,54 @@ function pnpmKey(key: string): { name: string; version: string } | undefined {
 function withoutPeers(version: string): string {
   const paren = version.indexOf("(");
   return paren === -1 ? version : version.slice(0, paren);
+}
+
+// spec: a dependency's value is its version, with its peers, or for an
+// alias the whole key. A `link:` is a workspace, whose copy isn't listed.
+function pnpmTree(
+  importers: Record<string, unknown>,
+  packages: Record<string, unknown>,
+  snapshots: Record<string, unknown>,
+): CopyTree {
+  const tree: CopyTree = { copies: new Map(), own: new Map() };
+  const bare = (key: string) => (key.startsWith("/") ? key.slice(1) : key);
+  const entries = Object.entries({ ...packages, ...snapshots });
+  const ids = new Set(entries.map(([key]) => bare(key)));
+  const idOf = (name: string, version: unknown) => {
+    if (typeof version !== "string") return;
+    return [`${name}@${version}`, bare(version)].find((id) => ids.has(id));
+  };
+  for (const [key, entry] of entries) {
+    const parsed = pnpmKey(key);
+    if (!parsed) continue;
+    const dependencies = new Map<string, string>();
+    for (const field of PNPM_DEP_FIELDS) {
+      const deps = isRecord(entry) ? entry[field] : undefined;
+      if (!isRecord(deps)) continue;
+      for (const [name, version] of Object.entries(deps)) {
+        const id = idOf(name, version);
+        if (id !== undefined) dependencies.set(name, id);
+      }
+    }
+    const metadata = packages[`${parsed.name}@${parsed.version}`];
+    tree.copies.set(bare(key), {
+      name: parsed.name,
+      text: JSON.stringify([key, entry, metadata]),
+      dependencies,
+    });
+  }
+  for (const [dir, importer] of Object.entries(importers)) {
+    for (const field of PNPM_DEP_FIELDS) {
+      const deps = isRecord(importer) ? importer[field] : undefined;
+      if (!isRecord(deps)) continue;
+      for (const [name, dep] of Object.entries(deps)) {
+        const id = idOf(name, isRecord(dep) ? dep.version : undefined);
+        if (id !== undefined)
+          tree.own.set(JSON.stringify([dir, name]), { name, id });
+      }
+    }
+  }
+  return tree;
 }
 
 const YAML_DOCUMENT = /^---[ \t]*$/m;
@@ -248,6 +386,7 @@ function parsePnpmLock(text: string): Lockfile | undefined {
       restOf(main, ["importers", "packages", "snapshots", ...PNPM_DEP_FIELDS]),
       ...docs.filter((doc) => doc !== main),
     ]),
+    tree: () => pnpmTree(importers, packages, snapshots),
   };
   const restOfImporters: unknown[] = [];
   for (const [dir, importer] of Object.entries(importers)) {
@@ -329,6 +468,9 @@ interface PackageChange {
   // `bun.lock: svelte 5.1.0 → 5.2.0`.
   detail: string;
   file: string;
+  // What its changed copies reach; `undefined` when its range changed too,
+  // which reaches whatever depends on it by name.
+  copies?: CopyChanges;
 }
 
 export interface PackageDiff {
@@ -373,9 +515,19 @@ function specChanges(before: Specs | undefined, after: Specs | undefined) {
   return changed;
 }
 
-function lockfileChanges(file: string, base: Lockfile, head: Lockfile) {
+function lockfileChanges(
+  file: string,
+  base: Lockfile,
+  head: Lockfile,
+  { compareCopies }: typeof Copies,
+) {
   const changes: PackageChange[] = [];
   const names = new Set([...base.packages.keys(), ...head.packages.keys()]);
+  const dirs = new Set([...base.workspaces.keys(), ...head.workspaces.keys()]);
+  const declarations = [...dirs].map((dir) =>
+    specChanges(base.workspaces.get(dir), head.workspaces.get(dir)),
+  );
+  const copies = compareCopies(base.tree(), head.tree());
   for (const name of names) {
     const before = base.packages.get(name);
     const after = head.packages.get(name);
@@ -388,15 +540,11 @@ function lockfileChanges(file: string, base: Lockfile, head: Lockfile) {
       name,
       detail: `${file}: ${describe(name, versions(before), versions(after))}`,
       file,
+      ...(!declarations.some((declared) => declared.has(name)) && { copies }),
     });
   }
   const resolved = new Set(changes.map((change) => change.name));
-  const dirs = new Set([...base.workspaces.keys(), ...head.workspaces.keys()]);
-  for (const dir of dirs) {
-    const declared = specChanges(
-      base.workspaces.get(dir),
-      head.workspaces.get(dir),
-    );
+  for (const declared of declarations) {
     for (const [name, [before, after]] of declared) {
       if (resolved.has(name)) continue;
       resolved.add(name);
@@ -492,7 +640,9 @@ export async function readPackageDiff(
       diff.files.set(file, "can't parse it");
     } else if (before.rest === after.rest) {
       diff.files.set(file, undefined);
-      diff.changes.push(...lockfileChanges(file, before, after));
+      // Loaded for a changed lockfile alone, since most plans have none.
+      const copies = await import("./copies.ts");
+      diff.changes.push(...lockfileChanges(file, before, after, copies));
     } else {
       diff.files.set(file, "a setting other than the packages changed");
     }
@@ -553,11 +703,12 @@ interface PackageSeeds {
 }
 
 // The `pkg:` nodes the changes of `files` seed. A changed package seeds
-// itself and every package that depends on it, transitively, that some
-// file imports. Each package it reaches that a workspace declares, that
-// nothing depends on, or that some file imports, must reach a test by an
-// import or be `inert`: otherwise a test may use it some way the graph
-// can't see (a CLI, a runner, types), and the change runs everything.
+// itself and every package that depends on a changed copy of it,
+// transitively, that some file imports. Each package it reaches that a
+// workspace declares, that nothing depends on, or that some file imports,
+// must reach a test by an import or be `inert`: otherwise a test may use
+// it some way the graph can't see (a CLI, a runner, types), and the change
+// runs everything.
 export function packageSeeds(
   graph: Graph,
   config: ResolvedConfig,
@@ -609,11 +760,17 @@ export function packageSeeds(
     const { name, detail } = change;
     if (seen.has(name)) continue;
     seen.add(name);
+    // Every change to the name must have them, since a range that changed
+    // in a `package.json` has none.
+    const copies = changes.every((c) => c.name !== name || c.copies)
+      ? change.copies
+      : undefined;
+    const dependents = copies?.dependents ?? diff.dependents;
     const closure = new Set([name]);
     const queue = [name];
     // An array's iterator visits what the loop pushes, too.
     for (const queued of queue) {
-      for (const dependent of diff.dependents.get(queued) ?? []) {
+      for (const dependent of dependents.get(queued) ?? []) {
         if (closure.has(dependent)) continue;
         closure.add(dependent);
         queue.push(dependent);
@@ -624,6 +781,7 @@ export function packageSeeds(
     // Some package it reaches is covered only by being import-only.
     let importOnly = false;
     for (const user of closure) {
+      if (copies?.reachesProject(user) === false) continue;
       const node = `pkg:${user}`;
       const imported = graph.has(node);
       if (imported) {
